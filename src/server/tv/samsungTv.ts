@@ -4,6 +4,12 @@ import { Agent } from "undici";
 // this TV's local REST API), not deployment-specific, so it isn't env config.
 const PLEX_APP_ID = "3201512006963";
 
+// How long to wait for the TV's local REST API to respond before giving up.
+// Without this, a TV that accepts the TCP connection but never answers wedges
+// the whole cast well past CAST_TIMEOUT_MS (playback.ts) — undici's default
+// header timeout is far longer than any TV response should ever take.
+const LAUNCH_TIMEOUT_MS = 10_000;
+
 /**
  * Launches Plex in the foreground on the given Samsung TV.
  *
@@ -20,12 +26,40 @@ const PLEX_APP_ID = "3201512006963";
  * per TV per cast is cheap enough that there's no reason to pool at all.
  */
 export async function launchPlexApp(host: string): Promise<void> {
-  const agent = new Agent({ connect: { rejectUnauthorized: false }, keepAliveTimeout: 1, pipelining: 0 });
+  const agent = new Agent({
+    connect: { rejectUnauthorized: false },
+    keepAliveTimeout: 1,
+    pipelining: 0,
+    headersTimeout: LAUNCH_TIMEOUT_MS,
+    bodyTimeout: LAUNCH_TIMEOUT_MS,
+  });
+  // A manual AbortController (not AbortSignal.timeout) so the bound is driven
+  // by an ordinary setTimeout — deterministic under fake timers in tests,
+  // rather than a native timer vitest can't fast-forward.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LAUNCH_TIMEOUT_MS);
+  const url = `https://${host}:8002/api/v2/applications/${PLEX_APP_ID}`;
   try {
-    const url = `https://${host}:8002/api/v2/applications/${PLEX_APP_ID}`;
-    const res = await fetch(url, { method: "POST", dispatcher: agent } as RequestInit & { dispatcher: Agent });
-    if (!res.ok) throw new Error(`Samsung TV app launch -> ${res.status} ${res.statusText}`);
+    console.log(`[cast] launching Plex on ${host} -> ${url}`);
+    const res = await fetch(url, {
+      method: "POST",
+      dispatcher: agent,
+      signal: controller.signal,
+    } as RequestInit & { dispatcher: Agent });
+    const body = (await res.text()).slice(0, 200);
+    console.log(`[cast] TV responded ${res.status} ${res.statusText} ${body}`);
+    if (!res.ok) throw new Error(`Samsung TV app launch -> ${res.status} ${res.statusText} ${body}`);
+  } catch (e) {
+    if (controller.signal.aborted) {
+      throw new Error(`TV at ${host} didn't respond — is it on and on the network?`);
+    }
+    const cause = e instanceof Error ? (e.cause as { code?: string } | undefined) : undefined;
+    if (cause?.code === "ECONNREFUSED" || cause?.code === "EHOSTUNREACH") {
+      throw new Error(`Couldn't reach the TV at ${host} — is it on and on the network?`);
+    }
+    throw e;
   } finally {
+    clearTimeout(timer);
     await agent.close();
   }
 }

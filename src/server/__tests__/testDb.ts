@@ -1,16 +1,21 @@
 import Database from "better-sqlite3";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setArtStatus, upsertMovie, type UpsertMovieInput } from "../db/movies.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const MIGRATIONS_DIR = join(__dirname, "../db/migrations");
 
 export function createTestDb(): Database.Database {
   const db = new Database(":memory:");
   db.pragma("foreign_keys = ON");
-  const sql = readFileSync(join(__dirname, "../db/migrations/001_init.sql"), "utf8");
-  db.exec(sql);
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const file of files) {
+    db.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
+  }
   return db;
 }
 

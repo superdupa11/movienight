@@ -478,14 +478,40 @@ suggests, in ways that would have been wrong to just guess (see the two
    remote-control API. `ed.apps.launch` over WebSocket silently no-ops on this
    TV's firmware; REST is what actually works. The TV serves a self-signed
    cert on its local API; trust comes from being on the LAN, not from cert
-   validation.
+   validation. This request is bounded to 10s (`LAUNCH_TIMEOUT_MS`,
+   `samsungTv.ts`) via a manual `AbortController` — a TV that accepts the TCP
+   connection but never answers would otherwise wedge the whole cast on
+   undici's much longer default header timeout. A timeout/abort maps to "TV
+   at {host} didn't respond"; a connect failure (`ECONNREFUSED`/
+   `EHOSTUNREACH`) maps to its own "couldn't reach the TV" message.
 2. **Wait for Plex to register.** Poll PMS `GET /clients` for a client with
    `playback` in `protocolCapabilities`. In the normal case (already signed
    in) this takes a few seconds. If nothing shows up within 15s, broadcast
    `plex:castStatus: WAITING_FOR_SIGNIN` — the Plex app likely needs a PIN
-   login (plex.tv/link), which is not auto-solved (see callout below). Give up
-   after 120s total with `plex:castStatus: ERROR`.
+   login (plex.tv/link), which is not auto-solved (see callout below).
 3. **Cue the title**, once a client appears — see `playOnDevice` below.
+
+**One deadline covers launch + poll.** `CAST_TIMEOUT_MS` (120s, `playback.ts`)
+is measured from before `launchPlexApp` is called, not after — a slow or
+hanging launch eats into the same 120s ceiling rather than extending it. If no
+client matching the saved `plexMachineIdentifier` shows up before the
+deadline, the cast ends with `plex:castStatus: ERROR` ("Plex launched but
+never appeared on the network — check the TV for a sign-in prompt"), distinct
+from a launch failure's message above. A transient `listPlayers()` failure
+mid-poll is logged and retried on the next tick rather than aborting the cast.
+
+**`[cast]`-prefixed logging** (matching `[ingest]`/`[sleep-timer]`) covers
+every hop, so a stuck or failed cast is diagnosable from the container log
+alone: `Room.resolveCast`'s resolved candidates and the branch taken;
+`castToTv`'s launch start, each poll tick's client list (logged on the first
+tick and again only when the set changes, to avoid ~60 near-identical lines
+over a full 120s poll), which client matched, and the terminal outcome;
+`launchPlexApp`'s target URL and the TV's own HTTP status + response body.
+Every logged Plex-related value is free of `X-Plex-Token` — nothing routed
+through `[cast]` ever includes a raw Plex URL. Both `void this.resolveCast(...)`
+and `void this.resolveSelectedCast(...)` (`Room.ts`) carry a `.catch()` that
+logs and emits a terminal `plex:castStatus: ERROR`, so no cast path can leave
+`castBusy` (Reveal.tsx) stuck on "Opening…" indefinitely.
 
 **`launchPlexApp` opens a fresh connection per call, never pooled.** An
 earlier version reused a single module-level `undici.Agent` for every launch.

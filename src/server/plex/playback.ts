@@ -148,21 +148,42 @@ export async function castToTv(
   ratingKey: string,
   onStatus: (status: CastStatus) => void,
 ): Promise<void> {
+  // One deadline covers launch + poll — captured before `launchPlexApp` so a
+  // slow/hanging launch counts against CAST_TIMEOUT_MS instead of extending
+  // the cast past the 120s the protocol advertises.
+  const castStart = Date.now();
+  console.log(`[cast] launch start for ${plexMachineIdentifier} at ${ipAddress}`);
   onStatus({ state: "LAUNCHING" });
   try {
     await launchPlexApp(ipAddress);
   } catch (e) {
-    onStatus({ state: "ERROR", message: e instanceof Error ? e.message : String(e) });
+    console.error(`[cast] launch failed: ${e instanceof Error ? e.message : String(e)}`);
+    onStatus({ state: "ERROR", message: "couldn't reach the TV to launch Plex" });
     return;
   }
 
-  const start = Date.now();
+  // Measured separately from `castStart` so the 15s sign-in grace reflects
+  // time-to-register after launch, not launch latency itself.
+  const pollStart = Date.now();
   let device: PlexDevice | undefined;
   let flaggedSignIn = false;
-  while (Date.now() - start < CAST_TIMEOUT_MS) {
-    device = (await listPlayers()).find((d) => d.id === plexMachineIdentifier && d.canPlay);
+  let previousTick: string | undefined;
+  let firstTick = true;
+  while (Date.now() - castStart < CAST_TIMEOUT_MS) {
+    try {
+      const players = await listPlayers();
+      const tick = JSON.stringify(players.map((p) => ({ id: p.id, name: p.name, canPlay: p.canPlay })));
+      if (firstTick || tick !== previousTick) {
+        console.log(`[cast] poll tick, clients: ${tick}`);
+        previousTick = tick;
+        firstTick = false;
+      }
+      device = players.find((d) => d.id === plexMachineIdentifier && d.canPlay);
+    } catch (e) {
+      console.warn(`[cast] client poll failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
     if (device) break;
-    if (!flaggedSignIn && Date.now() - start > LAUNCH_GRACE_MS) {
+    if (!flaggedSignIn && Date.now() - pollStart > LAUNCH_GRACE_MS) {
       flaggedSignIn = true;
       onStatus({ state: "WAITING_FOR_SIGNIN" });
     }
@@ -170,15 +191,23 @@ export async function castToTv(
   }
 
   if (!device) {
-    onStatus({ state: "ERROR", message: "Plex never became available on the TV." });
+    console.error(`[cast] terminal outcome: ERROR — ${plexMachineIdentifier} never appeared on the network`);
+    onStatus({
+      state: "ERROR",
+      message: "Plex launched but never appeared on the network — check the TV for a sign-in prompt.",
+    });
     return;
   }
 
+  console.log(`[cast] matched client ${device.name} (${device.id})`);
   try {
     await playOnDevice(device.id, ratingKey);
+    console.log("[cast] terminal outcome: PLAYING");
     onStatus({ state: "PLAYING" });
   } catch (e) {
-    onStatus({ state: "ERROR", message: e instanceof Error ? e.message : String(e) });
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[cast] terminal outcome: ERROR — ${message}`);
+    onStatus({ state: "ERROR", message });
   }
 }
 

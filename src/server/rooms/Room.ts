@@ -632,7 +632,10 @@ export class Room {
     if (!this.result) return err("ERR_BAD_REQUEST", "Nothing to cast");
     if (listDevices(this.db).length === 0) return err("ERR_BAD_REQUEST", "No TV saved — add one via Manage Devices");
 
-    void this.resolveCast(this.result.movie.id);
+    void this.resolveCast(this.result.movie.id).catch((e) => {
+      console.error(`[cast] resolveCast failed: ${e instanceof Error ? e.message : String(e)}`);
+      this.io.to(this.code).emit("plex:castStatus", { state: "ERROR", message: "couldn't reach the TV to launch Plex" });
+    });
     return ok();
   }
 
@@ -658,12 +661,18 @@ export class Room {
     this.io.to(this.code).emit("plex:castStatus", { state: "LAUNCHING" });
 
     const candidates = await this.castCandidates();
+    console.log(
+      `[cast] resolved candidates: ${JSON.stringify(candidates.map((c) => ({ id: c.id, name: c.name, hasIp: !!c.ipAddress, active: c.active })))}`,
+    );
     const [only, ...rest] = candidates;
     if (only && rest.length === 0) {
+      console.log(`[cast] single candidate — casting directly to ${only.name}`);
       await this.castToCandidate(only, ratingKey);
     } else if (candidates.length > 1) {
+      console.log(`[cast] ${candidates.length} candidates — asking host to pick`);
       this.io.to(this.code).emit("plex:pickDevice", { devices: candidates });
     } else {
+      console.log("[cast] no candidates");
       this.io.to(this.code).emit("plex:castStatus", {
         state: "ERROR",
         message: "No TV is open, and no saved device has an IP to launch Plex on — add one via Manage Devices.",
@@ -682,7 +691,10 @@ export class Room {
     if (!this.result) return err("ERR_BAD_REQUEST", "Nothing to cast");
     if (!listDevices(this.db).some((d) => d.id === deviceId)) return err("ERR_BAD_REQUEST", "Unknown device");
 
-    void this.resolveSelectedCast(deviceId, this.result.movie.id);
+    void this.resolveSelectedCast(deviceId, this.result.movie.id).catch((e) => {
+      console.error(`[cast] resolveSelectedCast failed: ${e instanceof Error ? e.message : String(e)}`);
+      this.io.to(this.code).emit("plex:castStatus", { state: "ERROR", message: "couldn't reach the TV to launch Plex" });
+    });
     return ok();
   }
 
