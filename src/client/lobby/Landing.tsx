@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { LibrarySummaryDTO, TvDevice } from "../../shared/types";
 import { useRoom } from "../shared/RoomContext";
 import Devices from "./Devices";
+import Playlists from "./Playlists";
 import ScanQR from "./ScanQR";
 import SearchCast from "./SearchCast";
 
@@ -70,6 +71,7 @@ export default function Landing() {
   const [soloError, setSoloError] = useState<string>();
   const [scanning, setScanning] = useState(false);
   const [managingDevices, setManagingDevices] = useState(false);
+  const [managingPlaylists, setManagingPlaylists] = useState(false);
   const [searching, setSearching] = useState(false);
   const hasSavedDevice = useHasSavedDevice();
 
@@ -269,7 +271,7 @@ export default function Landing() {
           </div>
           {soloError && <p className="text-center text-[11px] text-no">{soloError}</p>}
           <LibraryStatus />
-          <div className="flex items-center justify-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
             {hasSavedDevice && (
               <button
                 type="button"
@@ -286,6 +288,13 @@ export default function Landing() {
             >
               MANAGE DEVICES
             </button>
+            <button
+              type="button"
+              onClick={() => setManagingPlaylists(true)}
+              className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
+            >
+              MANAGE PLAYLISTS
+            </button>
           </div>
         </div>
       </div>
@@ -300,6 +309,7 @@ export default function Landing() {
         />
       )}
       {managingDevices && <Devices onClose={() => setManagingDevices(false)} />}
+      {managingPlaylists && <Playlists onClose={() => setManagingPlaylists(false)} />}
       {searching && <SearchCast onClose={() => setSearching(false)} />}
     </div>
   );

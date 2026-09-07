@@ -113,7 +113,7 @@ describe("cast routes", () => {
     const res = await app.inject({ method: "POST", url: "/api/cast", payload: { movieId, deviceId: "d2" } });
 
     expect(res.statusCode).toBe(202);
-    expect(mockCastToCandidate).toHaveBeenCalledWith(expect.objectContaining({ id: "d2" }), movieId, expect.any(Function));
+    expect(mockCastToCandidate).toHaveBeenCalledWith(expect.objectContaining({ id: "d2" }), [movieId], expect.any(Function));
   });
 
   it("404s GET for an unknown cast id", async () => {

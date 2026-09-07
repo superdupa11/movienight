@@ -202,6 +202,14 @@ export type CastJobStatusDTO = {
 
 export type CastStartResponse = CastJobStatusDTO | { needsDevice: true; devices: TvDevice[] };
 
+// Custom playlists (docs/PROTOCOL.md §7.4) — a curated, ordered list of
+// titles to cast together as one Plex PlayQueue. Global config like
+// TvDevice, not room state, so this rides REST rather than the socket
+// protocol, and reuses the same CastJobStatusDTO/CastStartResponse polling
+// shape §7.3 already established for room-independent casting.
+export type PlaylistSummary = { id: string; name: string; itemCount: number; updatedAt: number };
+export type PlaylistDTO = { id: string; name: string; movies: Movie[] };
+
 export const ERROR_CODES = [
   "ERR_ROOM_LOCKED",
   "ERR_NOT_HOST",

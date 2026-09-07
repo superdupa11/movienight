@@ -25,15 +25,17 @@ export async function listCastCandidates(db: Database.Database): Promise<CastCan
 }
 
 /** Casts to a resolved candidate: cue directly if already active, or launch
- * and wait if only reachable cold via a saved IP. See docs/PROTOCOL.md §7.1. */
+ * and wait if only reachable cold via a saved IP. `ratingKeys` is ordered —
+ * a single-item array casts one title, a longer one queues them together as
+ * one PlayQueue (docs/PROTOCOL.md §7.4). See docs/PROTOCOL.md §7.1. */
 export async function castToCandidate(
   device: CastCandidate,
-  ratingKey: string,
+  ratingKeys: string[],
   onStatus: (status: CastStatus) => void,
 ): Promise<void> {
   if (device.active) {
-    await castToActiveDevice(device.plexMachineIdentifier, ratingKey, onStatus);
+    await castToActiveDevice(device.plexMachineIdentifier, ratingKeys, onStatus);
   } else if (device.ipAddress) {
-    await castToTv(device.plexMachineIdentifier, device.ipAddress, ratingKey, onStatus);
+    await castToTv(device.plexMachineIdentifier, device.ipAddress, ratingKeys, onStatus);
   }
 }

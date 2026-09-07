@@ -1,0 +1,388 @@
+import { useEffect, useRef, useState } from "react";
+import type { MovieSearchResult, PlaylistDTO, PlaylistSummary } from "../../shared/types";
+import { CAST_LABEL, SLEEP_LABEL, useCastJob } from "./useCastJob";
+
+type Props = { onClose: () => void };
+
+/**
+ * Custom playlists (docs/PROTOCOL.md §7.4): list/create/rename/delete plus an
+ * item editor, modeled on Devices.tsx's list shell and SearchCast.tsx's
+ * debounced title search + cast status UI.
+ */
+export default function Playlists({ onClose }: Props) {
+  const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
+  const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [editingId, setEditingId] = useState<string>();
+
+  async function loadPlaylists() {
+    const res = await fetch("/api/playlists");
+    if (res.ok) setPlaylists(await res.json());
+  }
+
+  useEffect(() => {
+    void loadPlaylists();
+  }, []);
+
+  async function createPlaylist() {
+    const name = newName.trim();
+    if (!name) return;
+    setCreating(true);
+    const res = await fetch("/api/playlists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    setCreating(false);
+    if (!res.ok) return;
+    const summary = (await res.json()) as PlaylistSummary;
+    setNewName("");
+    await loadPlaylists();
+    setEditingId(summary.id);
+  }
+
+  async function removePlaylist(id: string) {
+    await fetch(`/api/playlists/${id}`, { method: "DELETE" });
+    await loadPlaylists();
+  }
+
+  if (editingId) {
+    return (
+      <PlaylistEditor
+        id={editingId}
+        onClose={() => {
+          setEditingId(undefined);
+          void loadPlaylists();
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-ink-950 text-white">
+      <div
+        className="flex items-center justify-between px-5 pb-4"
+        style={{ paddingTop: "max(20px, env(safe-area-inset-top))" }}
+      >
+        <h2 className="text-lg font-semibold">Playlists</h2>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-full bg-ink-800 px-4 py-2 text-sm font-medium text-white/80 ring-1 ring-white/10 transition active:scale-95"
+        >
+          Done
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-5 pb-8">
+        <div className="mb-5 flex gap-2">
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            maxLength={60}
+            placeholder="New playlist name…"
+            className="min-w-0 flex-1 rounded-[13px] bg-ink-800 px-4 py-3 text-[15px] text-white outline-none ring-1 ring-inset ring-white/10 placeholder:text-white/35 focus:ring-white/30"
+          />
+          <button
+            type="button"
+            onClick={createPlaylist}
+            disabled={creating || !newName.trim()}
+            className="shrink-0 rounded-[13px] bg-white px-5 text-[15px] font-semibold text-ink-950 transition active:scale-[0.98] disabled:opacity-50"
+          >
+            {creating ? "…" : "Create"}
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          {playlists.length === 0 && <p className="text-sm text-white/40">No playlists yet.</p>}
+          {playlists.map((p) => (
+            <div key={p.id} className="flex items-center justify-between rounded-xl bg-ink-800 px-4 py-3">
+              <button type="button" onClick={() => setEditingId(p.id)} className="min-w-0 flex-1 text-left">
+                <p className="truncate text-sm font-medium">{p.name}</p>
+                <p className="font-mono text-[10px] tracking-[.1em] text-white/40">
+                  {p.itemCount} {p.itemCount === 1 ? "title" : "titles"}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => removePlaylist(p.id)}
+                className="ml-3 shrink-0 rounded-full bg-ink-700 px-4 py-1.5 text-[13px] font-medium text-white/70 transition active:scale-95"
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
+  const [loaded, setLoaded] = useState(false);
+  const [name, setName] = useState("");
+  const [movies, setMovies] = useState<MovieSearchResult[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<{ q: string; movies: MovieSearchResult[] }>({ q: "", movies: [] });
+  const debounceRef = useRef<ReturnType<typeof setTimeout>>();
+
+  const cast = useCastJob();
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/playlists/${id}`)
+      .then((res) => (res.ok ? (res.json() as Promise<PlaylistDTO>) : undefined))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setName(data.name);
+        setMovies(
+          data.movies.map((m) => ({
+            id: m.id,
+            title: m.title,
+            year: m.year,
+            runtime: m.runtime,
+            contentRating: m.contentRating,
+            posterUrl: m.posterUrl,
+          })),
+        );
+        setLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  // Same debounced, out-of-order-safe search as SearchCast.tsx.
+  useEffect(() => {
+    clearTimeout(debounceRef.current);
+    const trimmed = q.trim();
+    if (trimmed.length < 2) {
+      setResults({ q: trimmed, movies: [] });
+      return;
+    }
+    debounceRef.current = setTimeout(() => {
+      fetch(`/api/library/search?q=${encodeURIComponent(trimmed)}`)
+        .then((res) => (res.ok ? (res.json() as Promise<MovieSearchResult[]>) : []))
+        .then((found) => setResults({ q: trimmed, movies: found }))
+        .catch(() => {});
+    }, 200);
+    return () => clearTimeout(debounceRef.current);
+  }, [q]);
+
+  function addMovie(movie: MovieSearchResult) {
+    if (movies.some((m) => m.id === movie.id)) return;
+    setMovies([...movies, movie]);
+    setDirty(true);
+  }
+
+  function removeMovie(movieId: string) {
+    setMovies(movies.filter((m) => m.id !== movieId));
+    setDirty(true);
+  }
+
+  function moveMovie(index: number, delta: number) {
+    const target = index + delta;
+    if (target < 0 || target >= movies.length) return;
+    const next = [...movies];
+    const tmp = next[index]!;
+    next[index] = next[target]!;
+    next[target] = tmp;
+    setMovies(next);
+    setDirty(true);
+  }
+
+  async function save() {
+    setSaving(true);
+    await fetch(`/api/playlists/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim(), movieIds: movies.map((m) => m.id) }),
+    });
+    setSaving(false);
+    setDirty(false);
+  }
+
+  function playOnTv() {
+    void cast.start(`/api/playlists/${id}/cast`, {});
+  }
+
+  const visibleResults =
+    results.q === q.trim() ? results.movies.filter((m) => !movies.some((existing) => existing.id === m.id)) : [];
+
+  if (!loaded) {
+    return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950 text-white/50">Loading…</div>;
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-ink-950 text-white">
+      <div
+        className="flex items-center justify-between gap-3 px-5 pb-4"
+        style={{ paddingTop: "max(20px, env(safe-area-inset-top))" }}
+      >
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            setDirty(true);
+          }}
+          maxLength={60}
+          className="min-w-0 flex-1 rounded-lg bg-transparent px-2 py-1 text-lg font-semibold text-white outline-none ring-1 ring-transparent focus:bg-ink-800 focus:ring-white/10"
+        />
+        <button
+          type="button"
+          onClick={onClose}
+          className="shrink-0 rounded-full bg-ink-800 px-4 py-2 text-sm font-medium text-white/80 ring-1 ring-white/10 transition active:scale-95"
+        >
+          Done
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-5 pb-8">
+        {cast.pending ? (
+          <div className="flex flex-col items-center gap-4 pt-10">
+            {cast.devicesToPick ? (
+              <>
+                <p className="text-center text-[13px] text-white/60">Multiple TVs are open — pick one</p>
+                <div className="flex w-full flex-col gap-2">
+                  {cast.devicesToPick.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => cast.pickDevice(d.id)}
+                      className="rounded-[14px] bg-white py-[15px] text-center text-sm font-bold text-ink-950 transition active:scale-[0.98]"
+                    >
+                      {d.name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-center text-lg font-semibold">{cast.job ? CAST_LABEL[cast.job.state] : "Starting…"}</p>
+                {cast.job?.state === "ERROR" && (
+                  <p className="text-center text-[12px] text-no">{cast.job.message ?? "Couldn't cast to the TV."}</p>
+                )}
+                {cast.job?.sleepTimer?.state === "ARMED" && (
+                  <p className="text-center text-[12px] text-white/40">
+                    {SLEEP_LABEL.ARMED} ·{" "}
+                    <button type="button" onClick={() => cast.cancelSleepTimer()} className="underline decoration-white/20 underline-offset-2">
+                      Cancel
+                    </button>
+                  </p>
+                )}
+                {cast.job?.sleepTimer && (cast.job.sleepTimer.state === "FIRED" || cast.job.sleepTimer.state === "CANCELLED") && (
+                  <p className="text-center text-[12px] text-white/40">{SLEEP_LABEL[cast.job.sleepTimer.state]}</p>
+                )}
+              </>
+            )}
+            {cast.error && <p className="text-center text-[12px] text-no">{cast.error}</p>}
+            <button
+              type="button"
+              onClick={() => cast.reset()}
+              className="mt-2 rounded-full bg-ink-800 px-5 py-2 text-sm font-medium text-white/80 ring-1 ring-white/10 transition active:scale-95"
+            >
+              Back to playlist
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="mb-5 flex gap-2">
+              <button
+                type="button"
+                onClick={save}
+                disabled={!dirty || saving || !name.trim()}
+                className="flex-1 rounded-[13px] bg-white py-3 text-[15px] font-semibold text-ink-950 transition active:scale-[0.98] disabled:opacity-50"
+              >
+                {saving ? "Saving…" : dirty ? "Save changes" : "Saved"}
+              </button>
+              <button
+                type="button"
+                onClick={playOnTv}
+                disabled={movies.length === 0}
+                className="flex-1 rounded-[13px] bg-yes py-3 text-[15px] font-semibold text-ink-950 transition active:scale-[0.98] disabled:opacity-50"
+              >
+                Play on TV
+              </button>
+            </div>
+
+            <p className="mb-2 font-mono text-[10px] tracking-[.18em] text-white/40">
+              {movies.length} {movies.length === 1 ? "TITLE" : "TITLES"} · IN PLAY ORDER
+            </p>
+            <div className="mb-6 flex flex-col gap-2">
+              {movies.length === 0 && <p className="text-sm text-white/40">No titles yet — search below to add some.</p>}
+              {movies.map((m, i) => (
+                <div key={m.id} className="flex items-center gap-3 rounded-xl bg-ink-800 px-3 py-2.5">
+                  <img src={m.posterUrl} alt="" loading="lazy" className="h-16 w-11 shrink-0 rounded-md bg-ink-700 object-cover" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{m.title}</p>
+                    <p className="font-mono text-[10px] tracking-[.1em] text-white/40">{m.year || null}</p>
+                  </div>
+                  <div className="flex shrink-0 flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => moveMovie(i, -1)}
+                      disabled={i === 0}
+                      className="rounded-full bg-ink-700 px-2 py-0.5 text-xs text-white/70 disabled:opacity-30"
+                    >
+                      ▲
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveMovie(i, 1)}
+                      disabled={i === movies.length - 1}
+                      className="rounded-full bg-ink-700 px-2 py-0.5 text-xs text-white/70 disabled:opacity-30"
+                    >
+                      ▼
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeMovie(m.id)}
+                    className="shrink-0 rounded-full bg-ink-700 px-3 py-1.5 text-[13px] font-medium text-white/70 transition active:scale-95"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <p className="mb-2 font-mono text-[10px] tracking-[.18em] text-white/40">ADD TITLES</p>
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search titles…"
+              className="mb-4 w-full rounded-[13px] bg-ink-800 px-4 py-3 text-[15px] text-white outline-none ring-1 ring-inset ring-white/10 placeholder:text-white/35 focus:ring-white/30"
+            />
+            <div className="flex flex-col gap-2">
+              {visibleResults.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => addMovie(m)}
+                  className="flex items-center gap-3 rounded-xl bg-ink-800 px-3 py-2.5 text-left transition active:scale-[0.98]"
+                >
+                  <img src={m.posterUrl} alt="" loading="lazy" className="h-16 w-11 shrink-0 rounded-md bg-ink-700 object-cover" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{m.title}</p>
+                    <p className="font-mono text-[10px] tracking-[.1em] text-white/40">
+                      {[m.year || null, m.runtime ? `${m.runtime} min` : null].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                </button>
+              ))}
+              {q.trim().length >= 2 && visibleResults.length === 0 && (
+                <p className="mt-2 text-center text-sm text-white/40">No matches.</p>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

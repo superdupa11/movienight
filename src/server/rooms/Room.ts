@@ -665,7 +665,7 @@ export class Room {
     const [only, ...rest] = candidates;
     if (only && rest.length === 0) {
       console.log(`[cast] single candidate — casting directly to ${only.name}`);
-      await castToCandidate(only, ratingKey, (status) => this.handleCastStatus(only, status));
+      await castToCandidate(only, [ratingKey], (status) => this.handleCastStatus(only, status));
     } else if (candidates.length > 1) {
       console.log(`[cast] ${candidates.length} candidates — asking host to pick`);
       this.io.to(this.code).emit("plex:pickDevice", { devices: candidates });
@@ -702,7 +702,7 @@ export class Room {
       this.io.to(this.code).emit("plex:castStatus", { state: "ERROR", message: "That TV is no longer reachable." });
       return;
     }
-    await castToCandidate(device, ratingKey, (status) => this.handleCastStatus(device, status));
+    await castToCandidate(device, [ratingKey], (status) => this.handleCastStatus(device, status));
   }
 
   /** Broadcasts cast progress and, on PLAYING, arms the sleep timer (§7.2) —

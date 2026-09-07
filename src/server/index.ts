@@ -11,6 +11,7 @@ import { registerCastRoutes } from "./routes/cast.js";
 import { registerDeviceRoutes } from "./routes/devices.js";
 import { registerHealthzRoute } from "./routes/healthz.js";
 import { registerLibraryRoutes } from "./routes/library.js";
+import { registerPlaylistRoutes } from "./routes/playlists.js";
 import type { AppServer } from "./rooms/ioTypes.js";
 import { registerSocketHandlers } from "./rooms/socketHandlers.js";
 
@@ -28,6 +29,7 @@ async function main() {
   registerLibraryRoutes(app, db);
   registerDeviceRoutes(app, db);
   registerCastRoutes(app, db);
+  registerPlaylistRoutes(app, db);
 
   await app.register(fastifyStatic, {
     root: CLIENT_DIST,

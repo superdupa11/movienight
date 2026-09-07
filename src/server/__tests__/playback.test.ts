@@ -75,7 +75,7 @@ describe("castToTv", () => {
     vi.stubGlobal("fetch", fetchStub);
 
     const onStatus = vi.fn();
-    const promise = castToTv(MACHINE_ID, IP, "12345", onStatus);
+    const promise = castToTv(MACHINE_ID, IP, ["12345"], onStatus);
     await vi.advanceTimersByTimeAsync(6_000);
     await expect(promise).resolves.toBeUndefined();
 
@@ -101,7 +101,7 @@ describe("castToTv", () => {
     vi.stubGlobal("fetch", fetchStub);
 
     const onStatus = vi.fn();
-    const promise = castToTv(MACHINE_ID, IP, "12345", onStatus);
+    const promise = castToTv(MACHINE_ID, IP, ["12345"], onStatus);
     await vi.advanceTimersByTimeAsync(20_000);
     await promise;
 
@@ -132,7 +132,7 @@ describe("castToTv", () => {
     vi.stubGlobal("fetch", fetchStub);
 
     const onStatus = vi.fn();
-    const promise = castToTv(MACHINE_ID, IP, "12345", onStatus);
+    const promise = castToTv(MACHINE_ID, IP, ["12345"], onStatus);
 
     // Just under the combined (launch + poll) deadline — must not be ERROR yet.
     await vi.advanceTimersByTimeAsync(119_500);
@@ -162,7 +162,7 @@ describe("castToTv", () => {
     vi.stubGlobal("fetch", fetchStub);
 
     const onStatus = vi.fn();
-    await castToTv(MACHINE_ID, IP, "12345", onStatus);
+    await castToTv(MACHINE_ID, IP, ["12345"], onStatus);
 
     expect(clients).not.toHaveBeenCalled();
     const errorCalls = onStatus.mock.calls.filter((c) => (c[0] as { state: string }).state === "ERROR");
@@ -213,7 +213,7 @@ describe("castToTv", () => {
     vi.stubGlobal("fetch", fetchStub);
 
     const onStatus = vi.fn();
-    const promise = castToTv(MACHINE_ID, IP, "12345", onStatus);
+    const promise = castToTv(MACHINE_ID, IP, ["12345"], onStatus);
     await vi.advanceTimersByTimeAsync(2_000);
     await promise;
 
@@ -225,5 +225,35 @@ describe("castToTv", () => {
     expect(joined).toContain("200 OK launch-ok-body");
     expect(allArgs.some((a) => a.startsWith("[cast]"))).toBe(true);
     expect(joined).not.toContain(config.plex.token);
+  });
+
+  it("casting an ordered list joins ratingKeys into one playQueue URI and warns if the reported size is short", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let playQueueUri = "";
+    const fetchStub = vi.fn(async (input: unknown) => {
+      const url = toUrlString(input);
+      if (isLaunchUrl(url)) return textResponse("", 200, "OK");
+      const pathname = pathOf(url);
+      if (pathname === "/clients") return CLIENTS_RESPONSE([{ id: MACHINE_ID, name: "Living Room", canPlay: true }]);
+      if (pathname === "/identity") return jsonResponse({ MediaContainer: { machineIdentifier: "pms-id" } });
+      if (pathname === "/security/token") return jsonResponse({ MediaContainer: { token: "delegation-token" } });
+      if (pathname === "/playQueues") {
+        playQueueUri = new URL(url).searchParams.get("uri") ?? "";
+        return jsonResponse({ MediaContainer: { playQueueID: 42, size: 1 } });
+      }
+      if (pathname === "/player/playback/playMedia") return textResponse("", 200, "OK");
+      return textResponse("not found", 404, "Not Found");
+    });
+    vi.stubGlobal("fetch", fetchStub);
+
+    const onStatus = vi.fn();
+    const promise = castToTv(MACHINE_ID, IP, ["111", "222", "333"], onStatus);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await promise;
+
+    expect(playQueueUri).toContain("/library/metadata/111,222,333");
+    expect(onStatus).toHaveBeenLastCalledWith({ state: "PLAYING" });
+    const warned = warnSpy.mock.calls.flat().join("\n");
+    expect(warned).toContain("expected 3");
   });
 });

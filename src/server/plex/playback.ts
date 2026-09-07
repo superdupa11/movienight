@@ -78,7 +78,8 @@ export async function isSessionActive(plexMachineIdentifier: string): Promise<bo
 }
 
 /**
- * Cues a title on a Plex client, proxied through PMS.
+ * Cues a title (or an ordered list of titles, queued together) on a Plex
+ * client, proxied through PMS.
  *
  * Two non-obvious requirements, found only by testing against the real
  * client (docs/PROTOCOL.md §7):
@@ -87,8 +88,14 @@ export async function isSessionActive(plexMachineIdentifier: string): Promise<bo
  *    rather than sent to the client's self-reported address.
  *  - The client rejects the account's own X-Plex-Token on this endpoint. It
  *    needs a scoped, single-use "delegation" token minted just for this call.
+ *
+ * Multi-item queues (`ratingKeys.length > 1`, docs/PROTOCOL.md §7.4) use the
+ * standard comma-joined metadata URI to build one PlayQueue for the whole
+ * list — unverified against a real PMS, so the returned queue size is
+ * checked against what was asked for and a mismatch is logged loudly rather
+ * than silently played as a single item.
  */
-export async function playOnDevice(deviceId: string, ratingKey: string): Promise<void> {
+export async function playOnDevice(deviceId: string, ratingKeys: string[]): Promise<void> {
   const pmsId = await serverMachineIdentifier();
 
   const tokenData = await plexFetchJson<{ MediaContainer: { token: string } }>(
@@ -96,16 +103,27 @@ export async function playOnDevice(deviceId: string, ratingKey: string): Promise
   );
   const delegationToken = tokenData.MediaContainer.token;
 
-  const uri = `server://${pmsId}/com.plexapp.plugins.library/library/metadata/${ratingKey}`;
+  const uri = `server://${pmsId}/com.plexapp.plugins.library/library/metadata/${ratingKeys.join(",")}`;
   const pqUrl = plexUrl("/playQueues");
   pqUrl.searchParams.set("type", "video");
   pqUrl.searchParams.set("uri", uri);
-  const pqData = await plexFetchJson<{ MediaContainer: { playQueueID: number } }>(pqUrl, { method: "POST" });
+  const pqData = await plexFetchJson<{ MediaContainer: { playQueueID: number; size?: number; playQueueSize?: number } }>(
+    pqUrl,
+    { method: "POST" },
+  );
   const playQueueID = pqData.MediaContainer.playQueueID;
+  if (ratingKeys.length > 1) {
+    const queueSize = pqData.MediaContainer.playQueueSize ?? pqData.MediaContainer.size;
+    if (queueSize !== undefined && queueSize < ratingKeys.length) {
+      console.warn(
+        `[cast] playQueue ${playQueueID} reports size ${queueSize}, expected ${ratingKeys.length} — the comma-joined URI may not have produced a full multi-item queue (see docs/PROTOCOL.md §7.4)`,
+      );
+    }
+  }
 
   const pmsHost = new URL(config.plex.url);
   const url = new URL(config.plex.url + "/player/playback/playMedia");
-  url.searchParams.set("key", `/library/metadata/${ratingKey}`);
+  url.searchParams.set("key", `/library/metadata/${ratingKeys[0]}`);
   url.searchParams.set("offset", "0");
   url.searchParams.set("machineIdentifier", pmsId);
   url.searchParams.set("address", pmsHost.hostname);
@@ -127,7 +145,7 @@ function sleep(ms: number): Promise<void> {
 
 /**
  * Launches Plex on the TV at `ipAddress`, waits for `plexMachineIdentifier`
- * specifically to register as a controllable client, then cues `ratingKey`.
+ * specifically to register as a controllable client, then cues `ratingKeys`.
  * Reports progress via `onStatus` so the caller can broadcast it (Room emits
  * `plex:castStatus`).
  *
@@ -145,7 +163,7 @@ function sleep(ms: number): Promise<void> {
 export async function castToTv(
   plexMachineIdentifier: string,
   ipAddress: string,
-  ratingKey: string,
+  ratingKeys: string[],
   onStatus: (status: CastStatus) => void,
 ): Promise<void> {
   // One deadline covers launch + poll — captured before `launchPlexApp` so a
@@ -201,7 +219,7 @@ export async function castToTv(
 
   console.log(`[cast] matched client ${device.name} (${device.id})`);
   try {
-    await playOnDevice(device.id, ratingKey);
+    await playOnDevice(device.id, ratingKeys);
     console.log("[cast] terminal outcome: PLAYING");
     onStatus({ state: "PLAYING" });
   } catch (e) {
@@ -230,11 +248,11 @@ export async function listActiveDevices(db: Database.Database): Promise<TvDevice
  */
 export async function castToActiveDevice(
   plexMachineIdentifier: string,
-  ratingKey: string,
+  ratingKeys: string[],
   onStatus: (status: CastStatus) => void,
 ): Promise<void> {
   try {
-    await playOnDevice(plexMachineIdentifier, ratingKey);
+    await playOnDevice(plexMachineIdentifier, ratingKeys);
     onStatus({ state: "PLAYING" });
   } catch (e) {
     onStatus({ state: "ERROR", message: e instanceof Error ? e.message : String(e) });

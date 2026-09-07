@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { CastJobStatusDTO } from "../../shared/types.js";
 import { armSleepTimer, cancelSleepTimer as cancelDeviceSleepTimer } from "../tv/sleepTimer.js";
-import { castToCandidate, type CastCandidate } from "./castTarget.js";
+import { castToCandidate, listCastCandidates, type CastCandidate } from "./castTarget.js";
 
 // In-memory, process-local — same non-persistent trade-off `sleepTimer.ts`'s
 // `activeByDevice` already makes (docs/PROTOCOL.md §7.3). A server restart
@@ -25,15 +25,17 @@ function scheduleEviction(castId: string) {
   evictTimers.set(castId, timer);
 }
 
-/** Starts a cast job for `ratingKey` on `device` and returns its id
- * immediately — the actual cast (up to `CAST_TIMEOUT_MS`, playback.ts) runs
- * in the background and updates the job record via `onStatus`, mirroring the
- * states `Room` broadcasts over `plex:castStatus`/`plex:sleepTimer` (§7). */
-export function startCast(db: Database.Database, ratingKey: string, device: CastCandidate): string {
+/** Starts a cast job for `ratingKeys` (ordered; a single-item array casts one
+ * title, a longer one queues them together, §7.4) on `device` and returns
+ * its id immediately — the actual cast (up to `CAST_TIMEOUT_MS`,
+ * playback.ts) runs in the background and updates the job record via
+ * `onStatus`, mirroring the states `Room` broadcasts over
+ * `plex:castStatus`/`plex:sleepTimer` (§7). */
+export function startCast(db: Database.Database, ratingKeys: string[], device: CastCandidate): string {
   const castId = randomUUID();
   jobs.set(castId, { castId, state: "LAUNCHING", device: { id: device.id, name: device.name } });
 
-  void castToCandidate(device, ratingKey, (status) => {
+  void castToCandidate(device, ratingKeys, (status) => {
     const current = jobs.get(castId);
     if (!current) return;
     jobs.set(castId, {
@@ -77,4 +79,38 @@ export function getCast(castId: string): CastJobStatusDTO | undefined {
 export function cancelCastSleepTimer(castId: string): void {
   const device = jobs.get(castId)?.device;
   if (device) cancelDeviceSleepTimer(device.id);
+}
+
+export type CastRequestResult =
+  | { kind: "started"; status: CastJobStatusDTO }
+  | { kind: "needsDevice"; devices: CastCandidate[] }
+  | { kind: "noCandidates" }
+  | { kind: "unreachable" };
+
+/** Shared device-resolution + job-start logic behind every room-independent
+ * cast entry point (`POST /api/cast`, `POST /api/playlists/:id/cast`) — see
+ * docs/PROTOCOL.md §7.1 for the candidate rules this mirrors. A supplied
+ * `deviceId` is always re-resolved against live candidates, never trusted
+ * blindly (invariant #2). */
+export async function resolveCastRequest(
+  db: Database.Database,
+  ratingKeys: string[],
+  deviceId: string | undefined,
+): Promise<CastRequestResult> {
+  const candidates = await listCastCandidates(db);
+  if (candidates.length === 0) return { kind: "noCandidates" };
+
+  let target: CastCandidate;
+  if (deviceId) {
+    const found = candidates.find((c) => c.id === deviceId);
+    if (!found) return { kind: "unreachable" };
+    target = found;
+  } else if (candidates.length === 1) {
+    target = candidates[0]!;
+  } else {
+    return { kind: "needsDevice", devices: candidates };
+  }
+
+  const castId = startCast(db, ratingKeys, target);
+  return { kind: "started", status: getCast(castId)! };
 }

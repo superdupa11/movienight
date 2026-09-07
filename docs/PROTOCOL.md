@@ -783,6 +783,76 @@ device and race — `armSleepTimer` cancels whichever timer was running before,
 so behavior is defined (last writer wins) but a room's reveal screen won't
 reflect a cast that came from search.
 
+### 7.4 Custom Playlists
+
+A curated, ordered list of titles the host builds ahead of time from the
+Landing screen ("Manage Playlists," beside "Manage Devices") and casts as a
+group — one "Play on TV" tap queues the whole list on a saved Plex device,
+rather than casting one title at a time. Global config, not room state, like
+`tv_device` — the same playlists are available regardless of which room (if
+any) is active.
+
+**Schema:**
+
+```sql
+CREATE TABLE playlist (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE playlist_item (
+  playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,
+  movie_id TEXT NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, movie_id)
+);
+CREATE INDEX idx_playlist_item_order ON playlist_item (playlist_id, position);
+```
+
+`movie_id` cascades off `movies` (nightly ingest never deletes a row today,
+so this is a safety net rather than something expected to fire) and
+`playlist_item` cascades off `playlist` — deleting a playlist drops its rows
+for free.
+
+**Why REST, not new socket events.** §7.3's reasoning applies again, more
+strongly: Landing has no socket connection at all, and by the time this was
+built, room-independent casting already had a working, precedented shape
+(REST + a polled job) rather than needing a fresh one invented for playlists.
+
+**Endpoints** (`src/server/routes/playlists.ts`):
+
+| Method & path | Body | Response | Notes |
+|---|---|---|---|
+| `GET /api/playlists` | — | `PlaylistSummary[]` | `{ id, name, itemCount, updatedAt }` |
+| `GET /api/playlists/:id` | — | `PlaylistDTO` | `{ id, name, movies }` — movies assembled via `assembleMovies` (same as deck cards), in stored `position` order. 404 if unknown. |
+| `POST /api/playlists` | `{ name }` | `PlaylistSummary` | |
+| `PATCH /api/playlists/:id` | `{ name?, movieIds? }` | `PlaylistSummary` | Either field alone is fine; `movieIds` replaces the list wholesale (dedupes, re-sequences `position`). Capped at 50 items — bounds the PlayQueue URI below at a sane length. 404 if unknown. |
+| `DELETE /api/playlists/:id` | — | `204` | |
+| `POST /api/playlists/:id/cast` | `{ deviceId? }` | Same `CastStartResponse` shape as `POST /api/cast` (§7.3) | 404 unknown playlist, 400 if it has zero items, otherwise identical 409/`needsDevice`/202 branches as §7.3, driven by the same `resolveCastRequest` helper. |
+
+**Casting reuses §7.1/§7.3's machinery, generalized to a list.**
+`playOnDevice`/`castToTv`/`castToActiveDevice` (`plex/playback.ts`) took a
+single `ratingKey`; they now take `ratingKeys: string[]`. The PlayQueue `uri`
+becomes a comma-joined `library/metadata/{a,b,c}` — the standard shape for a
+multi-item Plex queue — and `key=` on the `playMedia` call points at
+`ratingKeys[0]` (the first item to start playing). The device-resolution and
+job-start logic that used to live only in `routes/cast.ts` is now
+`resolveCastRequest` (`plex/castJobs.ts`), shared verbatim between single-
+movie casting and playlist casting — only the `ratingKeys` array differs.
+
+**Unverified against a real PMS.** Unlike the rest of §7, the comma-joined
+multi-item URI has not been confirmed against a real Plex Media Server or TV
+— there was no hardware available to test against while building this. A
+size check on the `/playQueues` response (`MediaContainer.size` /
+`playQueueSize` vs. `ratingKeys.length`) logs a `[cast]`-prefixed warning if
+the returned queue is smaller than requested, so a silent truncation is at
+least visible in the server log rather than looking like full success. If a
+real test shows the comma-joined URI doesn't produce a proper multi-item
+queue, the documented fallback is creating a real Plex playlist server-side
+(`POST /playlists?type=video&title=…&uri=…`) and building the PlayQueue from
+that playlist's id instead — not yet implemented, since it adds write-side
+Plex state this app has never had, and shouldn't be built speculatively
+ahead of confirming it's actually needed.
+
 ---
 
 ## 8. Suggested Wire Setup
