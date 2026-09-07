@@ -103,6 +103,7 @@ type Action =
   | { type: "RUNOFF_TALLY"; picksIn: number; total: number }
   | { type: "RUNOFF_RESULT"; movie: Movie; votes: number; plexUrl: string }
   | { type: "RESOLVED_EMPTY"; message: string }
+  | { type: "SESSION_CANCELLED"; by: string }
   | { type: "CAST_STATUS"; state: "LAUNCHING" | "WAITING_FOR_SIGNIN" | "PLAYING" | "ERROR"; message?: string }
   | { type: "PICK_DEVICES"; devices: TvDevice[] }
   | { type: "SLEEP_TIMER"; state: "ARMED" | "FIRED" | "CANCELLED" | "ERROR"; message?: string }
@@ -209,6 +210,23 @@ function reducer(state: State, action: Action): State {
       };
     case "RESOLVED_EMPTY":
       return { ...state, phase: "RESOLVED", result: undefined, emptyMessage: action.message };
+    case "SESSION_CANCELLED":
+      return {
+        ...state,
+        phase: "LOBBY",
+        deck: undefined,
+        buildingDeckHash: undefined,
+        buildingAssetUrls: undefined,
+        result: undefined,
+        runoffCandidates: undefined,
+        runoffTally: undefined,
+        emptyMessage: undefined,
+        castStatus: undefined,
+        pickDevices: undefined,
+        sleepTimer: undefined,
+        progress: {},
+        notice: action.by !== state.you?.id ? { message: "The host ended the round", at: Date.now() } : state.notice,
+      };
     case "CAST_STATUS":
       return { ...state, castStatus: { state: action.state, message: action.message }, pickDevices: undefined };
     case "PICK_DEVICES":
@@ -276,6 +294,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     socket.on("runoff:tally", (p) => dispatch({ type: "RUNOFF_TALLY", ...p }));
     socket.on("runoff:result", (p) => dispatch({ type: "RUNOFF_RESULT", ...p }));
     socket.on("session:resolved:empty", (p) => dispatch({ type: "RESOLVED_EMPTY", message: p.message }));
+    socket.on("session:cancelled", (p) => dispatch({ type: "SESSION_CANCELLED", by: p.by }));
     socket.on("plex:castStatus", (p) => dispatch({ type: "CAST_STATUS", ...p }));
     socket.on("plex:pickDevice", (p) => dispatch({ type: "PICK_DEVICES", devices: p.devices }));
     socket.on("plex:sleepTimer", (p) => dispatch({ type: "SLEEP_TIMER", ...p }));

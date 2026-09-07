@@ -240,6 +240,9 @@ export type ClientToServerEvents = {
   "vote:undo": (payload: { movieId: string }) => void;
   "runoff:pick": (payload: { movieId: string }) => void;
   "runoff:force": (payload: Record<string, never>) => void;
+  // Deviation from the literal §4 table ("Valid in `RESOLVED`") — also valid
+  // in any non-`LOBBY` phase, so the host can cancel an in-progress round
+  // (BUILDING/VOTING/RUNOFF/MATCHED), not just reset after one resolves.
   "session:reset": (payload: Record<string, never>) => void;
   // Addition beyond the literal §4/§7 tables — "open on Plex" from the reveal
   // screen. Host only, RESOLVED only, no payload: the server casts `result.movie`
@@ -299,6 +302,12 @@ export type ServerToClientEvents = {
   "runoff:tally": (payload: { picksIn: number; total: number }) => void;
   "runoff:result": (payload: { movie: Movie; votes: number; plexUrl: string }) => void;
   "session:resolved:empty": (payload: { message: string }) => void;
+  // Addition beyond the literal §5 table — `session:reset` now also applies
+  // mid-session (BUILDING/VOTING/RUNOFF/MATCHED), where the existing
+  // `lobby:categories` broadcast doubling as the "back in LOBBY" signal isn't
+  // enough: it leaves stale deck/result/runoff state in the client reducer.
+  // This gives every non-host client an explicit, unambiguous cue to reset.
+  "session:cancelled": (payload: { by: string }) => void;
   // Addition beyond the literal §5/§7 tables — progress for `plex:openOnTv`,
   // broadcast room-wide (matching match:found's shared-ceremony framing) so
   // everyone sees "waiting on sign-in" rather than just the host who triggered

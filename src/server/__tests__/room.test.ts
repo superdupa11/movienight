@@ -294,6 +294,134 @@ describe("Room state machine", () => {
     expect(room.playerDecks.size).toBe(0);
   });
 
+  it("session:reset (cancel) also works mid-session — host-only, rejected only from LOBBY", async () => {
+    const { io, emitted } = fakeIo();
+    const room = new Room("ABCD", "host", io, db);
+    joinPlayer(room, "host");
+    joinPlayer(room, "p2");
+
+    const fromLobby = room.resetSession("host");
+    expect(fromLobby).toEqual({ ok: false, error: "ERR_INVALID_PHASE", message: undefined });
+
+    await buildAndDeal(room, ["host", "p2"], emitted);
+    expect(room.phase).toBe("VOTING");
+
+    const nonHost = room.resetSession("p2");
+    expect(nonHost).toEqual({ ok: false, error: "ERR_NOT_HOST", message: undefined });
+
+    const target = ids[0] as string;
+    room.castVote("host", target, true);
+
+    const cancelled = room.resetSession("host");
+    expect(cancelled.ok).toBe(true);
+    expect(room.phase).toBe("LOBBY");
+    expect(room.players.size).toBe(2);
+    expect(room.playerDecks.size).toBe(0);
+    expect(room.yeses.size).toBe(0);
+    expect(room.result).toBeUndefined();
+    const cancelEvent = emitted.find((e) => e.event === "session:cancelled") as { payload: { by: string } } | undefined;
+    expect(cancelEvent?.payload.by).toBe("host");
+
+    // Room is genuinely unlocked, not just phase-labeled LOBBY — a brand-new
+    // client (no token) must be able to join.
+    expect(room.isLocked()).toBe(false);
+    const joined = room.join("p3", false);
+    expect(joined.ok).toBe(true);
+    expect(room.players.size).toBe(3);
+  });
+
+  it("session:reset (cancel) is available from every non-LOBBY phase, not just RESOLVED", async () => {
+    const { io, emitted } = fakeIo();
+    const room = new Room("ABCD", "host", io, db);
+    joinPlayer(room, "host");
+    joinPlayer(room, "p2");
+    await warmUp(room);
+
+    const start = await room.startSession("host");
+    expect(start.ok).toBe(true);
+    expect(room.phase).toBe("BUILDING");
+
+    const fromBuilding = room.resetSession("host");
+    expect(fromBuilding.ok).toBe(true);
+    expect(room.phase).toBe("LOBBY");
+
+    // Back into a round, this time through to RUNOFF.
+    const smallDb = createTestDb();
+    const smallIds = Array.from({ length: 8 }, () => seedMovie(smallDb));
+    const room2 = new Room("EFGH", "host", io, smallDb);
+    joinPlayer(room2, "host");
+    joinPlayer(room2, "p2");
+    await buildAndDeal(room2, ["host", "p2"], emitted);
+    const [a, b] = smallIds as [string, string];
+    room2.castVote("host", a, true);
+    room2.castVote("p2", a, false);
+    room2.castVote("host", b, false);
+    room2.castVote("p2", b, true);
+    for (let i = 2; i < smallIds.length; i++) {
+      room2.castVote("host", smallIds[i] as string, false);
+      room2.castVote("p2", smallIds[i] as string, false);
+    }
+    expect(room2.phase).toBe("RUNOFF");
+
+    const fromRunoff = room2.resetSession("host");
+    expect(fromRunoff.ok).toBe(true);
+    expect(room2.phase).toBe("LOBBY");
+    expect(room2.runoffCandidates).toEqual([]);
+  });
+
+  it("a departing voter's own yes vote does not survive them — no false match on a movie the rest never voted for", async () => {
+    const { io, emitted } = fakeIo();
+    const room = new Room("ABCD", "host", io, db);
+    joinPlayer(room, "host");
+    joinPlayer(room, "p2");
+    await buildAndDeal(room, ["host", "p2"], emitted);
+
+    const target = ids[0] as string;
+    room.castVote("host", target, true); // only the host has voted yes on `target`
+    expect(room.phase).toBe("VOTING");
+
+    room.leave("host"); // host departs; p2 never voted on `target`
+    expect(room.players.size).toBe(1);
+    expect(room.phase).toBe("VOTING"); // must not have "matched" on a lone stale vote
+    expect(room.result).toBeUndefined();
+    expect(emitted.some((e) => e.event === "match:found")).toBe(false);
+  });
+
+  it("a departure that completes quorum unblocks a stranded RUNOFF without the host forcing it", async () => {
+    const { io, emitted } = fakeIo();
+    const smallDb = createTestDb();
+    const smallIds = Array.from({ length: 8 }, () => seedMovie(smallDb));
+    const room = new Room("ABCD", "host", io, smallDb);
+    joinPlayer(room, "host");
+    joinPlayer(room, "p2");
+    joinPlayer(room, "p3");
+    await buildAndDeal(room, ["host", "p2", "p3"], emitted);
+
+    const [a, b] = smallIds as [string, string];
+    room.castVote("host", a, true);
+    room.castVote("p2", a, true);
+    room.castVote("p3", a, false);
+    room.castVote("host", b, false);
+    room.castVote("p2", b, false);
+    room.castVote("p3", b, true);
+    for (let i = 2; i < smallIds.length; i++) {
+      room.castVote("host", smallIds[i] as string, false);
+      room.castVote("p2", smallIds[i] as string, false);
+      room.castVote("p3", smallIds[i] as string, false);
+    }
+
+    expect(room.phase).toBe("RUNOFF");
+    room.runoffPick("host", a);
+    room.runoffPick("p2", a);
+    expect(room.phase).toBe("RUNOFF"); // p3 hasn't picked — still short of quorum
+
+    room.leave("p3");
+    expect(room.players.size).toBe(2);
+    expect(room.phase).toBe("RESOLVED");
+    expect(room.result?.movie.id).toBe(a);
+    expect(emitted.some((e) => e.event === "runoff:result")).toBe(true);
+  });
+
   describe("genre picks", () => {
     it("SHARED mode: different players' picks intersect — only the overlap makes the deck", async () => {
       const { io } = fakeIo();

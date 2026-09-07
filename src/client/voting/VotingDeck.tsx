@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useRoom } from "../shared/RoomContext";
+import ExitControl from "../shared/ExitControl";
 import Card from "./Card";
 
 const SWIPE_THRESHOLD = 90;
@@ -16,6 +17,7 @@ export default function VotingDeck() {
   const { state, castVote, undoVote, cardFlip } = useRoom();
   const deck = state.deck ?? [];
   const you = state.you!;
+  const isHost = you.id === state.hostId;
 
   const [index, setIndex] = useState(() => state.progress[you.id]?.cursor ?? 0);
   const [flipped, setFlipped] = useState(false);
@@ -93,6 +95,9 @@ export default function VotingDeck() {
         <p className="relative font-mono text-[11px] uppercase tracking-[.2em] text-white/40">
           Waiting on the rest of the room…
         </p>
+        <div className="relative mt-2">
+          <ExitControl variant={isHost ? "host" : "guest"} />
+        </div>
       </div>
     );
   }
@@ -111,9 +116,12 @@ export default function VotingDeck() {
         <span>
           BINGER · ROOM {state.code}
         </span>
-        <span>
-          <span className="text-white/40">{String(index + 1).padStart(2, "0")}</span>
-          <span className="opacity-45">/{String(total).padStart(2, "0")}</span>
+        <span className="flex items-center gap-3">
+          <span>
+            <span className="text-white/40">{String(index + 1).padStart(2, "0")}</span>
+            <span className="opacity-45">/{String(total).padStart(2, "0")}</span>
+          </span>
+          <ExitControl variant={isHost ? "host" : "guest"} className="normal-case tracking-normal text-white/45" />
         </span>
       </div>
 

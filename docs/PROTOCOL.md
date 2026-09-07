@@ -51,6 +51,14 @@ work for six — and the host should be able to react to who actually showed up.
 **Locked** means `room:join` is rejected with `ERR_ROOM_LOCKED`. Rejoins with a
 valid token are always allowed regardless of state.
 
+**Deviation from the diagram above:** the host can also fire `session:reset`
+from `BUILDING`, `VOTING`, `RUNOFF`, or `MATCHED` — not only `RESOLVED` — to
+cancel an in-progress round and send everyone back to `LOBBY`. This is
+distinct from a player's own `room:leave` (valid in any phase, §4): the host's
+reset ends the round for the whole room, clearing the in-progress deck/votes/
+runoff/result, and broadcasts an explicit `session:cancelled` event so clients
+don't have to infer the jump from `lobby:categories`. See §6.
+
 ---
 
 ## 2. Server State Shape
@@ -339,7 +347,7 @@ no timer, people swipe fast enough to outrun lazy loading.
 | `vote:cast` | `{ idx, liked }` | `VOTING` | Idempotent per `(userId, idx)` |
 | `vote:undo` | `{ idx }` | `VOTING` | Optional; see §6 |
 | `runoff:pick` | `{ movieId }` | `RUNOFF` | One per player, changeable until all in |
-| `session:reset` | `{}` | `RESOLVED` | Host only; keeps players, clears votes |
+| `session:reset` | `{}` | any non-`LOBBY` phase | Host only; keeps players, clears votes. Outside `RESOLVED` this cancels the in-progress round for everyone (§6) |
 
 Reject any host-only event from a non-host with `ERR_NOT_HOST` rather than
 silently ignoring — you'll want the log line when the UI lets something through.
@@ -365,6 +373,7 @@ silently ignoring — you'll want the log line when the UI lets something throug
 | `runoff:start` | `{ candidates: {movie, yesCount}[] }` | all |
 | `runoff:tally` | `{ picksIn, total }` | all — counts only, not who |
 | `runoff:result` | `{ movie, votes }` | all |
+| `session:cancelled` | `{ by }` | all |
 | `error` | `{ code, message }` | offender |
 
 **`room:state` is your reconnect story.** One handler that replaces client state
@@ -393,6 +402,16 @@ After the window, drop them for real, recompute quorum, then re-evaluate every
 pending `yeses` set — a departure can instantly complete a match that was blocked
 only by the person who left. That's correct behavior, but surface it in the UI as
 "Matched after Dave dropped" so it doesn't look like a bug.
+
+Before recomputing quorum, scrub the departing player's own entries from
+`yeses`, `runoffPicks`, and the `BUILDING` readiness set. Their vote/pick
+doesn't get to outvote a shrunk room: with `set.size === connectedPlayerCount`,
+a leftover yes from someone who's gone can fire a false match on a movie the
+remaining players never agreed on, and a leftover `RUNOFF` pick can hold a
+tally hostage. The same departure can also complete what the leaver was
+blocking — e.g. the last un-picked player in a `RUNOFF` leaving should resolve
+it immediately, same as forcing it — so recheck `BUILDING`/`RUNOFF`
+completion on every departure, not just `VOTING`.
 
 ### Vote counts stay blind
 
@@ -442,6 +461,16 @@ a guest has no reason to keep a session open, and making them wait on the host
 to `session:reset` just to close the tab is a worse experience than the extra
 button. Kept visually subordinate to the two primary actions so it doesn't
 compete with them.
+
+### Exiting mid-session
+
+`BUILDING`, `VOTING`, and `RUNOFF` also carry a quiet exit control — a guest
+gets "Leave" (→ `room:leave`), the host gets "End session" (→ `session:reset`,
+now valid there per §1/§4) plus the same subordinate "Leave room" a guest has.
+It confirms before acting (a stray tap mid-swipe shouldn't dump anyone out or
+cancel the round), and the host's confirm text makes clear it ends the round
+for everyone, not just themselves — that's the meaningful difference from a
+guest's exit, which only removes them.
 
 ### Leaving after resolution notifies the room
 

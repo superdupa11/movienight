@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useRoom } from "../shared/RoomContext";
+import ExitControl from "../shared/ExitControl";
 
 export default function Runoff() {
   const { state, runoffPick, forceRunoff } = useRoom();
@@ -14,9 +15,10 @@ export default function Runoff() {
 
   return (
     <div className="mx-auto flex min-h-screen max-w-2xl flex-col gap-6 px-4 py-8">
-      <header className="text-center">
+      <header className="flex flex-col items-center gap-2 text-center">
+        <ExitControl variant={isHost ? "host" : "guest"} />
         <h1 className="text-2xl font-bold">Runoff</h1>
-        <p className="mt-1 text-white/60">Everyone picks their favorite of the top {candidates.length}.</p>
+        <p className="text-white/60">Everyone picks their favorite of the top {candidates.length}.</p>
       </header>
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CATEGORY_LABELS } from "../../shared/types";
 import { useRoom } from "../shared/RoomContext";
+import ExitControl from "../shared/ExitControl";
 import MatchCard from "./MatchCard";
 import PopcornLayer from "./PopcornLayer";
 import { makeSeeds } from "./popcorn";
@@ -34,7 +35,7 @@ const SLEEP_LABEL = {
 } as const;
 
 export default function Reveal() {
-  const { state, resetSession, leaveRoom, openOnTv, selectDevice, cancelSleepTimer } = useRoom();
+  const { state, resetSession, openOnTv, selectDevice, cancelSleepTimer } = useRoom();
   const result = state.result;
   const isHost = state.you?.id === state.hostId;
   const castStatus = state.castStatus;
@@ -267,12 +268,9 @@ export default function Reveal() {
         {!isHost && (
           <p className="mt-3 text-center text-[13px] text-white/50">Waiting for the host to start a new round…</p>
         )}
-        <button
-          onClick={leaveRoom}
-          className="mt-3 w-full text-center text-[13px] text-white/40 transition hover:text-white/60"
-        >
-          Leave room
-        </button>
+        <div className="mt-3 flex w-full justify-center">
+          <ExitControl variant="guest" confirm={false} className="text-center text-[13px] text-white/40 transition hover:text-white/60" />
+        </div>
       </div>
 
       <MatchCard eyebrow={titleCardEyebrow} opacity={introOpacity} scale={introScale} eyebrowOpacity={introEyebrowOpacity} />

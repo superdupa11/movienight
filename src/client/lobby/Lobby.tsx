@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import type { CategoryId, DeckFilters, GenreMode, Player, PersonResult, WarmState } from "../../shared/types";
 import { DECK_MIN_TO_START } from "../../shared/types";
 import { useRoom } from "../shared/RoomContext";
+import ExitControl from "../shared/ExitControl";
 import CategoryPicker from "./CategoryPicker";
 import JoinQR from "./JoinQR";
 import PeopleTypeahead from "./PeopleTypeahead";
 
 export default function Lobby() {
-  const { state, setFilters, setGenres, setGenreMode, setSolo, startSession, leaveRoom } = useRoom();
+  const { state, setFilters, setGenres, setGenreMode, setSolo, startSession } = useRoom();
   const isHost = state.you?.id === state.hostId;
   const [filters, setLocalFilters] = useState<DeckFilters>(state.filters);
   const [myCategories, setMyCategories] = useState<CategoryId[]>(state.myCategories);
@@ -61,9 +62,7 @@ export default function Lobby() {
             {!isHost && hostPlayer ? ` · 👑 ${hostPlayer.name} is hosting` : ""}
           </p>
         </div>
-        <button onClick={leaveRoom} className="text-[11px] font-semibold uppercase tracking-[0.1em] text-white/45">
-          Leave
-        </button>
+        <ExitControl variant="guest" confirm={false} />
       </header>
 
       <div className="flex flex-col gap-6 px-[18px] pb-[24px]">

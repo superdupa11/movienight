@@ -169,6 +169,15 @@ export class Room {
     this.playerDecks.delete(userId);
     this.playerDeckIds.delete(userId);
     this.progressThrottlers.delete(userId);
+    // A departed player's votes must not survive them — with a shrinking
+    // quorum, a stale yes/pick/ready entry can fire a false match or hang a
+    // runoff/building phase that should have resolved without them.
+    for (const [movieId, voters] of this.yeses) {
+      voters.delete(userId);
+      if (voters.size === 0) this.yeses.delete(movieId);
+    }
+    this.runoffPicks.delete(userId);
+    this.readyForVoting.delete(userId);
     this.io.to(this.code).emit("player:left", { id: userId, reason });
     this.broadcastGenreProgress();
     this.touch();
@@ -182,6 +191,12 @@ export class Room {
     if (this.phase === "VOTING") {
       const matched = this.evaluateMatches(`Matched after ${departedName} ${reason === "left" ? "left" : "dropped"}`);
       if (!matched) this.checkExhaustion();
+    } else if (this.phase === "BUILDING" && this.readyForVoting.size >= this.players.size) {
+      clearTimeout(this.buildingTimer);
+      this.dealDeck();
+    } else if (this.phase === "RUNOFF" && this.runoffPicks.size >= this.players.size) {
+      this.io.to(this.code).emit("runoff:tally", { picksIn: this.runoffPicks.size, total: this.players.size });
+      this.resolveRunoff();
     }
   }
 
@@ -718,8 +733,9 @@ export class Room {
 
   resetSession(actorId: string): Result {
     if (actorId !== this.hostId) return err("ERR_NOT_HOST");
-    if (this.phase !== "RESOLVED") return err("ERR_INVALID_PHASE");
+    if (this.phase === "LOBBY") return err("ERR_INVALID_PHASE");
 
+    clearTimeout(this.buildingTimer);
     this.phase = "LOBBY";
     this.playerDecks.clear();
     this.playerDeckIds.clear();
@@ -731,6 +747,11 @@ export class Room {
     this.result = undefined;
     for (const p of this.players.values()) p.votedMovieIds.clear();
     this.touch();
+    // Explicit signal for clients — today `lobby:categories` doubling as the
+    // "we're back in LOBBY" cue is incidental (a side effect of the recompute
+    // below), and a mid-session cancel needs a clean, unambiguous transition
+    // rather than one inferred from an unrelated broadcast.
+    this.io.to(this.code).emit("session:cancelled", { by: actorId });
     this.scheduleFilterRecompute(true);
     return ok();
   }
