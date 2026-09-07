@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import type { LibrarySummaryDTO } from "../../shared/types";
+import type { LibrarySummaryDTO, TvDevice } from "../../shared/types";
 import { useRoom } from "../shared/RoomContext";
 import Devices from "./Devices";
 import ScanQR from "./ScanQR";
+import SearchCast from "./SearchCast";
 
 const prefersReducedMotion =
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -18,6 +19,26 @@ function shuffled<T>(items: T[]): T[] {
     next[j] = tmp!;
   }
   return next;
+}
+
+// Gates the "Search & Cast" entry point (docs/PROTOCOL.md §7.3) — don't offer
+// a button guaranteed to fail, mirroring tvCastEnabled's reasoning for the
+// in-room "Open on TV" button (shared/types.ts).
+function useHasSavedDevice(): boolean {
+  const [hasDevice, setHasDevice] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/devices")
+      .then((res) => (res.ok ? (res.json() as Promise<TvDevice[]>) : []))
+      .then((devices) => {
+        if (!cancelled) setHasDevice(devices.length > 0);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return hasDevice;
 }
 
 function useLibrarySummary(): LibrarySummaryDTO | undefined {
@@ -49,6 +70,8 @@ export default function Landing() {
   const [soloError, setSoloError] = useState<string>();
   const [scanning, setScanning] = useState(false);
   const [managingDevices, setManagingDevices] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const hasSavedDevice = useHasSavedDevice();
 
   function switchMode(next: "create" | "join") {
     setMode(next);
@@ -246,13 +269,24 @@ export default function Landing() {
           </div>
           {soloError && <p className="text-center text-[11px] text-no">{soloError}</p>}
           <LibraryStatus />
-          <button
-            type="button"
-            onClick={() => setManagingDevices(true)}
-            className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
-          >
-            MANAGE DEVICES
-          </button>
+          <div className="flex items-center justify-center gap-4">
+            {hasSavedDevice && (
+              <button
+                type="button"
+                onClick={() => setSearching(true)}
+                className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
+              >
+                SEARCH &amp; CAST
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setManagingDevices(true)}
+              className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
+            >
+              MANAGE DEVICES
+            </button>
+          </div>
         </div>
       </div>
 
@@ -266,6 +300,7 @@ export default function Landing() {
         />
       )}
       {managingDevices && <Devices onClose={() => setManagingDevices(false)} />}
+      {searching && <SearchCast onClose={() => setSearching(false)} />}
     </div>
   );
 }

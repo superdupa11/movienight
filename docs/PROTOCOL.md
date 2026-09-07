@@ -704,6 +704,56 @@ documented, but a silent no-op on this TV's firmware). Driving the TV
 directly off Plex's own session state avoids depending on that TV-side
 feature working at all.
 
+### 7.3 Search & cast (no room)
+
+A room-independent shortcut, launched from Landing: search the locally
+ingested `movies` table by title and cast a chosen result to a saved Plex
+device, without creating or joining a room. It reuses §7.1's targeting and
+casting code verbatim — `listCastCandidates`/`castToCandidate`
+(`src/server/plex/castTarget.ts`) — which `Room` also calls, so there is one
+implementation of "which device, and how to cast to it" for both flows.
+
+**Why REST, not the socket protocol.** Every other event in this doc rides
+the room socket connection, but that connection is `autoConnect: false` and
+only opens when a room is created or joined (`RoomContext.tsx`) — Landing has
+no room and so no socket. Global, room-independent concerns already ride
+plain REST here (`/api/devices`, `/api/library/summary`); this follows the
+same precedent rather than changing the client's connection lifecycle.
+
+**Why a polled job instead of a synchronous response.** A cast can take up to
+`CAST_TIMEOUT_MS` (120s, §7) to resolve — `POST /api/cast` can't block that
+long. It starts an in-memory job (`src/server/plex/castJobs.ts`, one process-
+local `Map<castId, CastJobStatusDTO>`, same non-persistent trade-off as
+`sleepTimer.ts`'s `activeByDevice`) and returns immediately; the client polls
+`GET /api/cast/:castId` every 2s for the same `LAUNCHING` /
+`WAITING_FOR_SIGNIN` / `PLAYING` / `ERROR` states the room flow broadcasts
+over `plex:castStatus`, plus a nested `sleepTimer` field mirroring
+`plex:sleepTimer` once the cast reaches `PLAYING` on a device with a saved IP.
+A server restart mid-cast orphans the poll (the client eventually sees a 404
+once the job is evicted); not worth persisting for a single-container app.
+
+**Endpoints:**
+
+| Method & path | Body | Response | Notes |
+|---|---|---|---|
+| `GET /api/library/search?q=` | — | `MovieSearchResult[]` | Title-only, case-insensitive substring match against `movies`, prefix matches ranked first, capped at 20. `has_poster = 1` only (matches deck filtering) — no per-request Plex call (invariant #5). `q` under 2 characters returns `[]`. |
+| `POST /api/cast` | `{ movieId: string, deviceId?: string }` | `202` + `CastJobStatusDTO`, or `200` + `{ needsDevice: true, devices }` | `movieId` is looked up in `movies` before anything else — 404 if unknown, so only a rating key our own library recognizes is ever cast (invariant #2). Zero cast candidates → 409. A supplied `deviceId` is re-resolved against live candidates, never trusted blindly — 409 if it's no longer reachable. |
+| `GET /api/cast/:castId` | — | `CastJobStatusDTO` | 404 once the job is unknown or evicted. |
+| `DELETE /api/cast/:castId/sleep-timer` | — | `204` | Cancels the sleep timer armed for whichever device that job cast to. |
+
+**No host check outside a room.** Unlike `plex:openOnTv`/`plex:selectDevice`
+(host-only, RESOLVED-only), search-and-cast has no such gate — there's no
+room to be host of. This matches the existing unauthenticated `/api/devices`
+mutation endpoints, but it does widen the surface: anyone who can reach the
+app on the LAN can start playback without being in a room. Acceptable for a
+single-household, self-hosted app; would need real auth to go further than
+that.
+
+A cast started from search and a cast started from a room can target the same
+device and race — `armSleepTimer` cancels whichever timer was running before,
+so behavior is defined (last writer wins) but a room's reveal screen won't
+reflect a cast that came from search.
+
 ---
 
 ## 8. Suggested Wire Setup

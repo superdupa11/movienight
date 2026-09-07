@@ -179,6 +179,29 @@ export type TvDevice = {
 };
 export type ScannedPlexClient = { plexMachineIdentifier: string; plexName: string; plexProduct: string };
 
+// Room-independent search + cast (docs/PROTOCOL.md §7.3) — lets the Landing
+// screen find and cast a title without creating/joining a room. Rides REST
+// for the same reason device management does: no room, no socket connection
+// (`RoomContext.tsx`'s socket is `autoConnect: false`).
+export type MovieSearchResult = {
+  id: string;
+  title: string;
+  year: number;
+  runtime: number;
+  contentRating?: string;
+  posterUrl: string;
+};
+
+export type CastJobStatusDTO = {
+  castId: string;
+  state: "LAUNCHING" | "WAITING_FOR_SIGNIN" | "PLAYING" | "ERROR";
+  message?: string;
+  device?: { id: string; name: string };
+  sleepTimer?: { state: "ARMED" | "FIRED" | "CANCELLED" | "ERROR"; message?: string };
+};
+
+export type CastStartResponse = CastJobStatusDTO | { needsDevice: true; devices: TvDevice[] };
+
 export const ERROR_CODES = [
   "ERR_ROOM_LOCKED",
   "ERR_NOT_HOST",

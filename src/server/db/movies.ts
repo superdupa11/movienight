@@ -134,6 +134,34 @@ export function getArtSources(db: Database.Database, ids: string[]): Map<string,
   return new Map(rows.map((r) => [r.id, { thumb: r.thumb, art: r.art }]));
 }
 
+export type MovieSearchRow = { id: string; title: string; year: number | null; runtime: number; contentRating: string | null };
+
+// LIKE wildcards a title could legitimately contain (e.g. "50% Off") must be
+// escaped, or a search for a literal "%"/"_" would match everything/anything
+// instead of the literal character.
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/** Title search backing "Search & Cast" (docs/PROTOCOL.md §7.3). Prefix
+ * matches rank first, then alphabetical. Restricted to `has_poster = 1`,
+ * matching what deck/filters.ts does for decks — a title whose art failed to
+ * cache would otherwise show as a broken-image row. */
+export function searchMovies(db: Database.Database, query: string, limit: number): MovieSearchRow[] {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+  const escaped = escapeLikePattern(trimmed);
+  return db
+    .prepare(
+      `SELECT id, title, year, runtime, content_rating AS contentRating
+       FROM movies
+       WHERE title LIKE ? ESCAPE '\\' COLLATE NOCASE AND has_poster = 1
+       ORDER BY (title LIKE ? ESCAPE '\\' COLLATE NOCASE) DESC, title ASC
+       LIMIT ?`,
+    )
+    .all(`%${escaped}%`, `${escaped}%`, limit) as MovieSearchRow[];
+}
+
 export function getMovieRows(db: Database.Database, ids: string[]): MovieRow[] {
   if (ids.length === 0) return [];
   const placeholders = ids.map(() => "?").join(",");

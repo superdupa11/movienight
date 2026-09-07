@@ -21,8 +21,9 @@ import { getCategoryOptions, getQualifyingMovieIds } from "../deck/filters.js";
 import { prewarmDeck } from "../deck/prewarm.js";
 import { seededShuffle } from "../deck/shuffle.js";
 import { config } from "../config.js";
-import { listDevices, type TvDevice } from "../db/devices.js";
-import { castToActiveDevice, castToTv, listActiveDevices, type CastStatus } from "../plex/playback.js";
+import { listDevices } from "../db/devices.js";
+import { castToCandidate, listCastCandidates, type CastCandidate } from "../plex/castTarget.js";
+import type { CastStatus } from "../plex/playback.js";
 import { plexWebUrl } from "../plex/webLink.js";
 import { armSleepTimer, cancelSleepTimer as cancelDeviceSleepTimer } from "../tv/sleepTimer.js";
 import type { AppServer } from "./ioTypes.js";
@@ -31,11 +32,6 @@ import { Throttler } from "./throttle.js";
 import type { PlayerInternal, RunoffCandidate } from "./types.js";
 
 type WarmSnapshot = { warm: WarmState; warmProgress: { done: number; total: number }; deckHash: string; qualifyingCount: number; deckSize: number };
-
-// `active: true` = already open on the network, cast directly; `active:
-// false` = not open, but has a saved IP so `castToCandidate` can launch it
-// first. See `Room.castCandidates`.
-type CastCandidate = TvDevice & { active: boolean };
 
 export class Room {
   readonly code: string;
@@ -621,11 +617,11 @@ export class Room {
    *
    * Which physical device gets targeted is resolved asynchronously in
    * `resolveCast` from the union of every saved device that's either
-   * currently open (`castCandidates`'s `active: true`, cast straight
+   * currently open (`listCastCandidates`'s `active: true`, cast straight
    * through) or has a saved IP (`active: false`, launch first) — see
-   * `castToCandidate` and docs/PROTOCOL.md §7.1. Exactly one candidate casts
-   * immediately; more than one broadcasts `plex:pickDevice` for the host to
-   * disambiguate (see `selectDevice`). */
+   * `castToCandidate` (`plex/castTarget.ts`) and docs/PROTOCOL.md §7.1.
+   * Exactly one candidate casts immediately; more than one broadcasts
+   * `plex:pickDevice` for the host to disambiguate (see `selectDevice`). */
   openOnTv(actorId: string): Result {
     if (actorId !== this.hostId) return err("ERR_NOT_HOST");
     if (this.phase !== "RESOLVED") return err("ERR_INVALID_PHASE");
@@ -639,35 +635,22 @@ export class Room {
     return ok();
   }
 
-  /** Every saved device reachable right now: open on the network (`active`,
-   * cast directly) or carrying a saved IP (launchable from cold). A saved
-   * device with neither isn't a candidate — nothing we can do with it. */
-  private async castCandidates(): Promise<CastCandidate[]> {
-    const saved = listDevices(this.db);
-    const active = await listActiveDevices(this.db);
-    const activeIds = new Set(active.map((d) => d.id));
-    return [
-      ...active.map((d) => ({ ...d, active: true as const })),
-      ...saved.filter((d) => !activeIds.has(d.id) && d.ipAddress).map((d) => ({ ...d, active: false as const })),
-    ];
-  }
-
   private async resolveCast(ratingKey: string) {
-    // Immediate feedback before the `castCandidates` round-trip to Plex —
+    // Immediate feedback before the `listCastCandidates` round-trip to Plex —
     // without this the cast button sits on "Open on TV" with no visible
     // change until that lookup resolves. Every branch below either overwrites
     // this quickly (PLAYING/ERROR/pickDevice) or reinforces it (castToTv's
     // own LAUNCHING, idempotent).
     this.io.to(this.code).emit("plex:castStatus", { state: "LAUNCHING" });
 
-    const candidates = await this.castCandidates();
+    const candidates = await listCastCandidates(this.db);
     console.log(
       `[cast] resolved candidates: ${JSON.stringify(candidates.map((c) => ({ id: c.id, name: c.name, hasIp: !!c.ipAddress, active: c.active })))}`,
     );
     const [only, ...rest] = candidates;
     if (only && rest.length === 0) {
       console.log(`[cast] single candidate — casting directly to ${only.name}`);
-      await this.castToCandidate(only, ratingKey);
+      await castToCandidate(only, ratingKey, (status) => this.handleCastStatus(only, status));
     } else if (candidates.length > 1) {
       console.log(`[cast] ${candidates.length} candidates — asking host to pick`);
       this.io.to(this.code).emit("plex:pickDevice", { devices: candidates });
@@ -699,28 +682,12 @@ export class Room {
   }
 
   private async resolveSelectedCast(deviceId: string, ratingKey: string) {
-    const device = (await this.castCandidates()).find((d) => d.id === deviceId);
+    const device = (await listCastCandidates(this.db)).find((d) => d.id === deviceId);
     if (!device) {
       this.io.to(this.code).emit("plex:castStatus", { state: "ERROR", message: "That TV is no longer reachable." });
       return;
     }
-    await this.castToCandidate(device, ratingKey);
-  }
-
-  private async castToCandidate(device: CastCandidate, ratingKey: string) {
-    if (device.active) {
-      await this.runActiveCast(device, ratingKey);
-    } else if (device.ipAddress) {
-      await this.runCast({ ...device, ipAddress: device.ipAddress }, ratingKey);
-    }
-  }
-
-  private async runCast(device: CastCandidate & { ipAddress: string }, ratingKey: string) {
-    await castToTv(device.plexMachineIdentifier, device.ipAddress, ratingKey, (status) => this.handleCastStatus(device, status));
-  }
-
-  private async runActiveCast(device: CastCandidate, ratingKey: string) {
-    await castToActiveDevice(device.plexMachineIdentifier, ratingKey, (status) => this.handleCastStatus(device, status));
+    await castToCandidate(device, ratingKey, (status) => this.handleCastStatus(device, status));
   }
 
   /** Broadcasts cast progress and, on PLAYING, arms the sleep timer (§7.2) —
