@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { LibrarySummaryDTO, TvDevice } from "../../shared/types";
 import { useRoom } from "../shared/RoomContext";
 import Devices from "./Devices";
+import MenuDrawer, { type MenuItem } from "./MenuDrawer";
 import Playlists from "./Playlists";
 import ScanQR from "./ScanQR";
 import SearchCast from "./SearchCast";
@@ -73,7 +74,16 @@ export default function Landing() {
   const [managingDevices, setManagingDevices] = useState(false);
   const [managingPlaylists, setManagingPlaylists] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const hasSavedDevice = useHasSavedDevice();
+
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const menuItems: MenuItem[] = [
+    // Only offered once a TV is saved (docs/PROTOCOL.md §7.3).
+    ...(hasSavedDevice ? [{ label: "Search & cast", hint: "Find a movie and play it on your TV", onSelect: () => setSearching(true) }] : []),
+    { label: "Manage playlists", hint: "Build and edit custom queues", onSelect: () => setManagingPlaylists(true) },
+    { label: "Manage devices", hint: "Find and save Plex TVs", onSelect: () => setManagingDevices(true) },
+  ];
 
   function switchMode(next: "create" | "join") {
     setMode(next);
@@ -146,6 +156,18 @@ export default function Landing() {
         className="relative mx-auto flex min-h-screen w-full max-w-[430px] flex-col px-6"
         style={{ paddingTop: "max(54px, env(safe-area-inset-top))", paddingBottom: "max(32px, env(safe-area-inset-bottom))" }}
       >
+        <button
+          type="button"
+          onClick={() => setMenuOpen(true)}
+          aria-label="Open menu"
+          aria-expanded={menuOpen}
+          className="absolute left-3 flex h-11 w-11 items-center justify-center rounded-full bg-ink-900/70 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,.1)] backdrop-blur-md active:scale-95"
+          style={{ top: "max(12px, env(safe-area-inset-top))" }}
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" />
+          </svg>
+        </button>
         <div className="flex flex-col items-center gap-2.5">
           <div className="flex gap-[5px]">
             <span className="h-[7px] w-[7px] rounded-full bg-white/[.22]" />
@@ -271,34 +293,10 @@ export default function Landing() {
           </div>
           {soloError && <p className="text-center text-[11px] text-no">{soloError}</p>}
           <LibraryStatus />
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-            {hasSavedDevice && (
-              <button
-                type="button"
-                onClick={() => setSearching(true)}
-                className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
-              >
-                SEARCH &amp; CAST
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setManagingDevices(true)}
-              className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
-            >
-              MANAGE DEVICES
-            </button>
-            <button
-              type="button"
-              onClick={() => setManagingPlaylists(true)}
-              className="text-center font-mono text-[10px] tracking-[.18em] text-white/30 underline decoration-white/20 underline-offset-2"
-            >
-              MANAGE PLAYLISTS
-            </button>
-          </div>
         </div>
       </div>
 
+      <MenuDrawer open={menuOpen} onClose={closeMenu} items={menuItems} />
       {scanning && (
         <ScanQR
           onClose={() => setScanning(false)}
