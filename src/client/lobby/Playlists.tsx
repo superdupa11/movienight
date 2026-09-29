@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { MovieSearchResult, PlaylistDTO, PlaylistSummary } from "../../shared/types";
+import { DECK_LIMIT_MAX, PLAYLIST_PLAY_ALL_MAX } from "../../shared/types";
 import { CAST_LABEL, SLEEP_LABEL, useCastJob } from "./useCastJob";
 
 type Props = { onClose: () => void };
@@ -131,6 +132,8 @@ function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
   const cast = useCastJob();
+  // What the pending cast panel is playing — "whole list", one title, or a surprise pick.
+  const [castLabel, setCastLabel] = useState<string>();
 
   useEffect(() => {
     let cancelled = false;
@@ -174,7 +177,7 @@ function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
   }, [q]);
 
   function addMovie(movie: MovieSearchResult) {
-    if (movies.some((m) => m.id === movie.id)) return;
+    if (movies.some((m) => m.id === movie.id) || movies.length >= DECK_LIMIT_MAX) return;
     setMovies([...movies, movie]);
     setDirty(true);
   }
@@ -206,8 +209,21 @@ function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
     setDirty(false);
   }
 
-  function playOnTv() {
+  function playAll() {
+    setCastLabel(name.trim() || "Playlist");
     void cast.start(`/api/playlists/${id}/cast`, {});
+  }
+
+  // Single-title casts reuse POST /api/cast (§7.3), which validates the id
+  // against the library server-side — no playlist-specific endpoint needed.
+  function playMovie(movie: MovieSearchResult, surprise = false) {
+    setCastLabel(surprise ? `Surprise: ${movie.title}` : movie.title);
+    void cast.start("/api/cast", { movieId: movie.id });
+  }
+
+  function surpriseMe() {
+    const pick = movies[Math.floor(Math.random() * movies.length)];
+    if (pick) playMovie(pick, true);
   }
 
   const visibleResults =
@@ -245,6 +261,7 @@ function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
       <div className="flex-1 overflow-y-auto px-5 pb-8">
         {cast.pending ? (
           <div className="flex flex-col items-center gap-4 pt-10">
+            {castLabel && <p className="text-center font-mono text-[11px] tracking-[.12em] text-white/50">{castLabel}</p>}
             {cast.devicesToPick ? (
               <>
                 <p className="text-center text-[13px] text-white/60">Multiple TVs are open — pick one</p>
@@ -291,24 +308,38 @@ function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
           </div>
         ) : (
           <>
-            <div className="mb-5 flex gap-2">
+            <button
+              type="button"
+              onClick={save}
+              disabled={!dirty || saving || !name.trim()}
+              className="mb-2 w-full rounded-[13px] bg-white py-3 text-[15px] font-semibold text-ink-950 transition active:scale-[0.98] disabled:opacity-50"
+            >
+              {saving ? "Saving…" : dirty ? "Save changes" : "Saved"}
+            </button>
+            <div className="mb-2 flex gap-2">
               <button
                 type="button"
-                onClick={save}
-                disabled={!dirty || saving || !name.trim()}
-                className="flex-1 rounded-[13px] bg-white py-3 text-[15px] font-semibold text-ink-950 transition active:scale-[0.98] disabled:opacity-50"
-              >
-                {saving ? "Saving…" : dirty ? "Save changes" : "Saved"}
-              </button>
-              <button
-                type="button"
-                onClick={playOnTv}
+                onClick={surpriseMe}
                 disabled={movies.length === 0}
                 className="flex-1 rounded-[13px] bg-yes py-3 text-[15px] font-semibold text-ink-950 transition active:scale-[0.98] disabled:opacity-50"
               >
-                Play on TV
+                Surprise me
+              </button>
+              <button
+                type="button"
+                onClick={playAll}
+                disabled={movies.length === 0}
+                className="flex-1 rounded-[13px] bg-ink-800 py-3 text-[15px] font-semibold text-white ring-1 ring-inset ring-white/10 transition active:scale-[0.98] disabled:opacity-50"
+              >
+                Play all
               </button>
             </div>
+            <p className="mb-5 text-[12px] leading-[1.45] text-white/40">
+              {movies.length > PLAYLIST_PLAY_ALL_MAX
+                ? `Play all queues the first ${PLAYLIST_PLAY_ALL_MAX} titles. `
+                : ""}
+              This playlist also shows up as a pick next to genres when you start a room.
+            </p>
 
             <p className="mb-2 font-mono text-[10px] tracking-[.18em] text-white/40">
               {movies.length} {movies.length === 1 ? "TITLE" : "TITLES"} · IN PLAY ORDER
@@ -340,6 +371,14 @@ function PlaylistEditor({ id, onClose }: { id: string; onClose: () => void }) {
                       ▼
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => playMovie(m)}
+                    aria-label={`Play ${m.title} on TV`}
+                    className="shrink-0 rounded-full bg-yes/90 px-3 py-1.5 text-[13px] font-semibold text-ink-950 transition active:scale-95"
+                  >
+                    ▶
+                  </button>
                   <button
                     type="button"
                     onClick={() => removeMovie(m.id)}

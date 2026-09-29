@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { z } from "zod";
-import { CATEGORY_IDS, type ErrorCode } from "../../shared/types.js";
+import { CATEGORY_IDS, type ErrorCode, type PickId } from "../../shared/types.js";
 import { searchPeople } from "../db/people.js";
 import { signSessionToken, verifySessionToken } from "./auth.js";
 import type { AppServer, AppSocket } from "./ioTypes.js";
@@ -18,8 +18,12 @@ const deckFiltersSchema = z.object({
 });
 
 const CATEGORY_SET = new Set<string>(CATEGORY_IDS);
+// A pick is a curated genre or a `playlist:<uuid>` (§3 "Playlists as picks").
+// Shape-only here — Room.setGenrePicks drops playlist ids that don't exist.
+const PLAYLIST_PICK_RE = /^playlist:[\w-]{1,64}$/;
+const MAX_PICKS = 50;
 const genresSchema = z.object({
-  categories: z.array(z.string().refine((c) => CATEGORY_SET.has(c))).max(CATEGORY_IDS.length),
+  categories: z.array(z.string().refine((c) => CATEGORY_SET.has(c) || PLAYLIST_PICK_RE.test(c))).max(MAX_PICKS),
 });
 
 export function registerSocketHandlers(io: AppServer, db: Database.Database): RoomManager {
@@ -90,7 +94,7 @@ export function registerSocketHandlers(io: AppServer, db: Database.Database): Ro
       if (!room || !socket.data.userId) return emitError(socket, "ERR_ROOM_NOT_FOUND");
       const parsed = genresSchema.safeParse(payload);
       if (!parsed.success) return emitError(socket, "ERR_BAD_REQUEST", "Malformed genre picks");
-      room.setGenrePicks(socket.data.userId, parsed.data.categories as (typeof CATEGORY_IDS)[number][]);
+      room.setGenrePicks(socket.data.userId, parsed.data.categories as PickId[]);
     });
 
     socket.on("lobby:genreMode", ({ mode }) => {

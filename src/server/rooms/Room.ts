@@ -1,27 +1,32 @@
 import type Database from "better-sqlite3";
 import {
   CATEGORY_IDS,
+  DECK_MIN_PLAYLIST_TO_START,
   DECK_MIN_TO_START,
   DEFAULT_FILTERS,
   DISCONNECT_GRACE_MS,
   BUILDING_ACK_TIMEOUT_MS,
   LOBBY_FILTER_DEBOUNCE_MS,
-  type CategoryId,
   type CategoryOption,
   type DeckFilters,
   type GenreMode,
   type Movie,
+  type PickId,
+  type PlaylistOption,
   type RoomStateDTO,
   type ServerToClientEvents,
   type WarmState,
+  isPlaylistPick,
+  playlistIdOf,
 } from "../../shared/types.js";
 import { assembleMovies } from "../deck/assemble.js";
 import { getCachedDeck } from "../deck/cache.js";
-import { getCategoryOptions, getQualifyingMovieIds } from "../deck/filters.js";
+import { getCategoryOptions, getPlaylistOptions, getQualifyingMovieIds } from "../deck/filters.js";
 import { prewarmDeck } from "../deck/prewarm.js";
 import { seededShuffle } from "../deck/shuffle.js";
 import { config } from "../config.js";
 import { listDevices } from "../db/devices.js";
+import { getPlaylist } from "../db/playlists.js";
 import { castToCandidate, listCastCandidates, type CastCandidate } from "../plex/castTarget.js";
 import type { CastStatus } from "../plex/playback.js";
 import { plexWebUrl } from "../plex/webLink.js";
@@ -31,7 +36,24 @@ import { err, ok, type Result } from "./result.js";
 import { Throttler } from "./throttle.js";
 import type { PlayerInternal, RunoffCandidate } from "./types.js";
 
-type WarmSnapshot = { warm: WarmState; warmProgress: { done: number; total: number }; deckHash: string; qualifyingCount: number; deckSize: number };
+type WarmSnapshot = {
+  warm: WarmState;
+  warmProgress: { done: number; total: number };
+  deckHash: string;
+  qualifyingCount: number;
+  deckSize: number;
+  minToStart: number;
+};
+
+/**
+ * §3 "Playlists as picks": a group made only of playlists is a curated
+ * shortlist, so the deck floor drops to DECK_MIN_PLAYLIST_TO_START. Any
+ * genre in the group keeps the normal floor — it's no longer bounded by the
+ * playlist.
+ */
+function minDeckFor(groups: PickId[][]): number {
+  return groups.some((g) => g.length > 0 && g.every(isPlaylistPick)) ? DECK_MIN_PLAYLIST_TO_START : DECK_MIN_TO_START;
+}
 
 export class Room {
   readonly code: string;
@@ -40,8 +62,9 @@ export class Room {
   players = new Map<string, PlayerInternal>();
   filters: DeckFilters = { ...DEFAULT_FILTERS };
   genreMode: GenreMode = "SHARED";
-  genrePicks = new Map<string, CategoryId[]>(); // userId -> their own picks
+  genrePicks = new Map<string, PickId[]>(); // userId -> their own picks (genres and/or playlists)
   categories: CategoryOption[] = []; // global chip counts, mode-independent
+  playlists: PlaylistOption[] = []; // same, for custom playlists
 
   playerDecks = new Map<string, Movie[]>();
   private playerDeckIds = new Map<string, Set<string>>(); // O(1) "is movieId in my deck" checks
@@ -58,11 +81,11 @@ export class Room {
   lastActivityAt = Date.now();
 
   // SHARED mode: one canonical set of values for the whole room.
-  private shared: WarmSnapshot = { warm: "COLD", warmProgress: { done: 0, total: 0 }, deckHash: "", qualifyingCount: 0, deckSize: 0 };
-  private sharedCategoryGroups: CategoryId[][] = [];
+  private shared: WarmSnapshot = this.emptySnapshot();
+  private sharedCategoryGroups: PickId[][] = [];
   // PERSONAL mode: independently tracked per player.
   private personal = new Map<string, WarmSnapshot>();
-  private personalCategories = new Map<string, CategoryId[]>();
+  private personalCategories = new Map<string, PickId[]>();
 
   private readyForVoting = new Set<string>();
   private buildingTimer?: NodeJS.Timeout;
@@ -265,10 +288,12 @@ export class Room {
     return ok();
   }
 
-  setGenrePicks(userId: string, categories: CategoryId[]) {
+  setGenrePicks(userId: string, categories: PickId[]) {
     if (this.phase !== "LOBBY") return;
     if (!this.players.has(userId)) return;
-    const deduped = [...new Set(categories)].filter((c) => (CATEGORY_IDS as string[]).includes(c));
+    const deduped = [...new Set(categories)].filter((c) =>
+      isPlaylistPick(c) ? !!getPlaylist(this.db, playlistIdOf(c)) : (CATEGORY_IDS as string[]).includes(c),
+    );
     this.genrePicks.set(userId, deduped);
     this.touch();
     this.broadcastGenreProgress();
@@ -281,7 +306,7 @@ export class Room {
   }
 
   /** One OR-group per player who has picked something; empty picks contribute no group (see buildWhereClause). */
-  private activePickGroups(): CategoryId[][] {
+  private activePickGroups(): PickId[][] {
     return [...this.genrePicks.values()].filter((picks) => picks.length > 0);
   }
 
@@ -296,7 +321,9 @@ export class Room {
 
   private refreshCategoryOptions() {
     this.categories = getCategoryOptions(this.db, this.filters);
+    this.playlists = getPlaylistOptions(this.db, this.filters);
     this.io.to(this.code).emit("lobby:categories", this.categories);
+    this.io.to(this.code).emit("lobby:playlists", this.playlists);
   }
 
   private async runFilterRecompute() {
@@ -328,8 +355,9 @@ export class Room {
       deckHash: result.deckHash,
       qualifyingCount: result.qualifyingCount,
       deckSize: result.deckSize,
+      minToStart: minDeckFor(categoryGroups),
     };
-    this.io.to(this.code).emit("lobby:preview", { deckSize: result.deckSize });
+    this.io.to(this.code).emit("lobby:preview", { deckSize: result.deckSize, minToStart: this.shared.minToStart });
     this.io.to(this.code).emit("lobby:warming", { warm: "READY", done: result.deckSize, total: result.deckSize });
   }
 
@@ -346,6 +374,7 @@ export class Room {
     });
     if (token !== this.recomputeToken || !this.players.has(userId)) return;
 
+    const minToStart = minDeckFor([categories]);
     this.personalCategories.set(userId, categories);
     this.personal.set(userId, {
       warm: "READY",
@@ -353,20 +382,21 @@ export class Room {
       deckHash: result.deckHash,
       qualifyingCount: result.qualifyingCount,
       deckSize: result.deckSize,
+      minToStart,
     });
-    this.emitToPlayer(userId, "lobby:preview", { deckSize: result.deckSize });
+    this.emitToPlayer(userId, "lobby:preview", { deckSize: result.deckSize, minToStart });
     this.emitToPlayer(userId, "lobby:warming", { warm: "READY", done: result.deckSize, total: result.deckSize });
   }
 
   private emptySnapshot(): WarmSnapshot {
-    return { warm: "COLD", warmProgress: { done: 0, total: 0 }, deckHash: "", qualifyingCount: 0, deckSize: 0 };
+    return { warm: "COLD", warmProgress: { done: 0, total: 0 }, deckHash: "", qualifyingCount: 0, deckSize: 0, minToStart: DECK_MIN_TO_START };
   }
 
   private snapshotFor(userId: string): WarmSnapshot {
     return this.genreMode === "SHARED" ? this.shared : (this.personal.get(userId) ?? this.emptySnapshot());
   }
 
-  private categoriesFor(userId: string): CategoryId[][] {
+  private categoriesFor(userId: string): PickId[][] {
     return this.genreMode === "SHARED" ? this.sharedCategoryGroups : [this.personalCategories.get(userId) ?? []];
   }
 
@@ -378,7 +408,7 @@ export class Room {
     if (this.filters.maxRuntime != null) {
       return `Only ${n} movies match — try raising the max runtime.`;
     }
-    return `Only ${n} movies match the selected genres. Try adding more.`;
+    return `Only ${n} movies match the selected genres and playlists. Try adding more.`;
   }
 
   // ---- session lifecycle -------------------------------------------------
@@ -389,13 +419,16 @@ export class Room {
     if (!this.solo && this.players.size < 2) return err("ERR_BAD_REQUEST", "Need at least 2 players to start.");
 
     if (this.genreMode === "SHARED") {
-      if (this.shared.qualifyingCount < DECK_MIN_TO_START) return err("ERR_DECK_TOO_SMALL", this.blameMessage(this.shared.qualifyingCount));
+      if (this.shared.qualifyingCount < this.shared.minToStart) return err("ERR_DECK_TOO_SMALL", this.blameMessage(this.shared.qualifyingCount));
       if (this.shared.warm !== "READY") return err("ERR_DECK_COLD", "Deck is still warming — try again in a moment.");
     } else {
       for (const [id, player] of this.players) {
         const snap = this.personal.get(id) ?? this.emptySnapshot();
-        if (snap.qualifyingCount < DECK_MIN_TO_START) {
-          return err("ERR_DECK_TOO_SMALL", `${this.nameFor(player)} only matches ${snap.qualifyingCount} movies — they need to pick more genres.`);
+        if (snap.qualifyingCount < snap.minToStart) {
+          return err(
+            "ERR_DECK_TOO_SMALL",
+            `${this.nameFor(player)} only matches ${snap.qualifyingCount} movies — they need to pick more genres or playlists.`,
+          );
         }
         if (snap.warm !== "READY") return err("ERR_DECK_COLD", "Still warming — try again in a moment.");
       }
@@ -795,7 +828,9 @@ export class Room {
       genreMode: this.genreMode,
       genreProgress: { picked, total: this.players.size },
       categories: this.categories,
+      playlists: this.playlists,
       deckSize: snap.deckSize,
+      minToStart: snap.minToStart,
       warm: snap.warm,
       warmProgress: snap.warmProgress,
       deck,

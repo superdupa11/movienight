@@ -3,10 +3,15 @@ import {
   CATEGORY_IDS,
   CATEGORY_LABELS,
   DECK_LIMIT_MAX,
-  type CategoryId,
+  isPlaylistPick,
+  playlistIdOf,
+  playlistPickId,
   type CategoryOption,
   type DeckFilters,
+  type PickId,
+  type PlaylistOption,
 } from "../../shared/types.js";
+import { listPlaylists } from "../db/playlists.js";
 
 type WhereClause = { sql: string; params: (string | number)[] };
 
@@ -16,19 +21,31 @@ type WhereClause = { sql: string; params: (string | number)[] };
  * across groups (SHARED mode's cross-player overlap) — a movie must satisfy
  * every non-empty group. Empty groups impose no constraint (a player who
  * hasn't picked yet doesn't shrink the intersection); an empty group list
- * matches any genre, same as before.
+ * matches any genre, same as before. A group can mix genres and playlists
+ * (§3 "Playlists as picks") — both halves are OR'd together within it.
  */
-function buildWhereClause(filters: DeckFilters, categoryGroups: CategoryId[][]): WhereClause {
+function buildWhereClause(filters: DeckFilters, categoryGroups: PickId[][]): WhereClause {
   const clauses: string[] = [];
   const params: (string | number)[] = [];
 
   for (const group of categoryGroups) {
     if (group.length === 0) continue;
-    const placeholders = group.map(() => "?").join(",");
-    clauses.push(
-      `EXISTS (SELECT 1 FROM movie_category mc WHERE mc.movie_id = movies.id AND mc.category_id IN (${placeholders}))`,
-    );
-    params.push(...group);
+    const categoryIds = group.filter((p) => !isPlaylistPick(p));
+    const playlistIds = group.filter(isPlaylistPick).map(playlistIdOf);
+    const alternatives: string[] = [];
+    if (categoryIds.length > 0) {
+      alternatives.push(
+        `EXISTS (SELECT 1 FROM movie_category mc WHERE mc.movie_id = movies.id AND mc.category_id IN (${categoryIds.map(() => "?").join(",")}))`,
+      );
+      params.push(...categoryIds);
+    }
+    if (playlistIds.length > 0) {
+      alternatives.push(
+        `EXISTS (SELECT 1 FROM playlist_item pi WHERE pi.movie_id = movies.id AND pi.playlist_id IN (${playlistIds.map(() => "?").join(",")}))`,
+      );
+      params.push(...playlistIds);
+    }
+    clauses.push(`(${alternatives.join(" OR ")})`);
   }
 
   if (filters.directors && filters.directors.length > 0) {
@@ -72,7 +89,7 @@ function buildWhereClause(filters: DeckFilters, categoryGroups: CategoryId[][]):
   return { sql: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
-export function countQualifying(db: Database.Database, filters: DeckFilters, categoryGroups: CategoryId[][]): number {
+export function countQualifying(db: Database.Database, filters: DeckFilters, categoryGroups: PickId[][]): number {
   const { sql, params } = buildWhereClause(filters, categoryGroups);
   const row = db.prepare(`SELECT COUNT(*) AS n FROM movies ${sql}`).get(...params) as { n: number };
   return row.n;
@@ -83,7 +100,7 @@ export function countQualifying(db: Database.Database, filters: DeckFilters, cat
  * default-40 trim), capped at DECK_LIMIT_MAX only as a technical safety
  * ceiling against a pathological "every category" selection.
  */
-export function getQualifyingMovieIds(db: Database.Database, filters: DeckFilters, categoryGroups: CategoryId[][]): string[] {
+export function getQualifyingMovieIds(db: Database.Database, filters: DeckFilters, categoryGroups: PickId[][]): string[] {
   const { sql, params } = buildWhereClause(filters, categoryGroups);
   const rows = db
     .prepare(`SELECT movies.id AS id FROM movies ${sql} ORDER BY movies.id LIMIT ?`)
@@ -106,8 +123,16 @@ export function getCategoryOptions(db: Database.Database, filters: DeckFilters):
   });
 }
 
+/** Per-playlist counts, same filter-aware semantics as getCategoryOptions. */
+export function getPlaylistOptions(db: Database.Database, filters: DeckFilters): PlaylistOption[] {
+  return listPlaylists(db).map((p) => {
+    const id = playlistPickId(p.id);
+    return { id, label: p.name, count: countQualifying(db, filters, [[id]]) };
+  });
+}
+
 /** Group order doesn't matter (which player contributed which group), so it's normalized away for cache-hash stability. */
-export function canonicalizeFilters(filters: DeckFilters, categoryGroups: CategoryId[][]): string {
+export function canonicalizeFilters(filters: DeckFilters, categoryGroups: PickId[][]): string {
   const normalizedGroups = categoryGroups
     .map((g) => [...new Set(g)].sort())
     .filter((g) => g.length > 0)

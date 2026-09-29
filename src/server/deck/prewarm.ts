@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
-import type { CategoryId, CategoryOption, DeckFilters } from "../../shared/types.js";
+import { isPlaylistPick, playlistIdOf, type CategoryOption, type DeckFilters, type PickId } from "../../shared/types.js";
 import { getLibraryVersion } from "../db/index.js";
 import { getArtSources, setArtStatus } from "../db/movies.js";
+import { getPlaylistStamp } from "../db/playlists.js";
 import { ensureArt } from "../plex/poster.js";
 import { getCachedDeck, setCachedDeck } from "./cache.js";
 import { computeDeckHash } from "./deckHash.js";
@@ -48,11 +49,12 @@ async function verifyPool(ids: string[], db: Database.Database, onProgress?: (do
 export async function prewarmDeck(
   db: Database.Database,
   filters: DeckFilters,
-  categoryGroups: CategoryId[][],
+  categoryGroups: PickId[][],
   onProgress?: (done: number, total: number) => void,
 ): Promise<PrewarmResult> {
   const libraryVersion = getLibraryVersion(db);
-  const deckHash = computeDeckHash(filters, categoryGroups, libraryVersion);
+  const playlistIds = [...new Set(categoryGroups.flat().filter(isPlaylistPick).map(playlistIdOf))];
+  const deckHash = computeDeckHash(filters, categoryGroups, libraryVersion, getPlaylistStamp(db, playlistIds));
   const categoryOptions = getCategoryOptions(db, filters);
   const qualifyingCount = countQualifying(db, filters, categoryGroups);
 

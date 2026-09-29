@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import type { CategoryId, DeckFilters, GenreMode, Player, PersonResult, WarmState } from "../../shared/types";
-import { DECK_MIN_TO_START } from "../../shared/types";
+import type { DeckFilters, GenreMode, PickId, Player, PersonResult, WarmState } from "../../shared/types";
 import { useRoom } from "../shared/RoomContext";
 import ExitControl from "../shared/ExitControl";
 import CategoryPicker from "./CategoryPicker";
@@ -12,7 +11,7 @@ export default function Lobby() {
   const { state, setFilters, setGenres, setGenreMode, setSolo, startSession } = useRoom();
   const isHost = state.you?.id === state.hostId;
   const [filters, setLocalFilters] = useState<DeckFilters>(state.filters);
-  const [myCategories, setMyCategories] = useState<CategoryId[]>(state.myCategories);
+  const [myCategories, setMyCategories] = useState<PickId[]>(state.myCategories);
   // Resyncs after externally-triggered resets (a host mode toggle clears
   // everyone's picks server-side); doesn't fight the optimistic update in
   // toggleGenre below since nothing else pushes state.myCategories changes.
@@ -29,7 +28,7 @@ export default function Lobby() {
     setFilters(merged);
   }
 
-  function toggleGenre(category: CategoryId) {
+  function toggleGenre(category: PickId) {
     const next = myCategories.includes(category) ? myCategories.filter((c) => c !== category) : [...myCategories, category];
     setMyCategories(next);
     setGenres(next);
@@ -45,7 +44,7 @@ export default function Lobby() {
 
   const connectedCount = state.players.filter((p) => p.connected).length || state.players.length;
   const soloRightNow = state.solo && state.players.length < 2;
-  const canStart = state.players.length >= (state.solo ? 1 : 2) && state.deckSize >= DECK_MIN_TO_START && state.warm === "READY";
+  const canStart = state.players.length >= (state.solo ? 1 : 2) && state.deckSize >= state.minToStart && state.warm === "READY";
   const hostPlayer = state.players.find((p) => p.isHost);
   const modeCopy =
     state.genreMode === "SHARED"
@@ -81,7 +80,7 @@ export default function Lobby() {
         <section className="flex flex-col gap-[14px]">
           <div className="flex flex-col gap-1">
             <div className="flex items-end justify-between gap-3">
-              <h2 className="text-[17px] font-semibold text-white">{isHost ? "Genres" : "Your picks"}</h2>
+              <h2 className="text-[17px] font-semibold text-white">{isHost ? "Genres & playlists" : "Your picks"}</h2>
               {isHost ? (
                 <WarmBadge warm={state.warm} progress={state.warmProgress} />
               ) : (
@@ -95,9 +94,9 @@ export default function Lobby() {
           {!isHost && <HostSetStrip filters={state.filters} />}
 
           <div>
-            <CategoryPicker categories={state.categories} value={myCategories} onToggle={toggleGenre} />
+            <CategoryPicker categories={state.categories} playlists={state.playlists} value={myCategories} onToggle={toggleGenre} />
             <p className="ml-[2px] mt-[6px] font-mono text-[9.5px] tracking-[0.12em] text-white/[0.28]">
-              Bar length = share of the largest eligible genre, after filters
+              Bar length = share of the largest eligible pick, after filters
             </p>
           </div>
         </section>

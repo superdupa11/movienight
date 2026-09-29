@@ -1,19 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from "react";
 import type { ReactNode } from "react";
 import type {
-  CategoryId,
   CategoryOption,
   DeckFilters,
   ErrorCode,
   GenreMode,
   Movie,
+  PickId,
   Player,
   PersonResult,
+  PlaylistOption,
   RoomPhase,
   TvDevice,
   WarmState,
 } from "../../shared/types";
-import { DEFAULT_FILTERS } from "../../shared/types";
+import { DECK_MIN_TO_START, DEFAULT_FILTERS } from "../../shared/types";
 import { socket } from "./socket";
 import { clearSession, loadSession, saveSession } from "./sessionStorage";
 
@@ -25,7 +26,7 @@ type State = {
   status: Status;
   code?: string;
   you?: { id: string; token: string };
-  myCategories: CategoryId[];
+  myCategories: PickId[];
   hostId?: string;
   solo: boolean;
   phase?: RoomPhase;
@@ -34,7 +35,9 @@ type State = {
   genreMode: GenreMode;
   genreProgress: { picked: number; total: number };
   categories: CategoryOption[];
+  playlists: PlaylistOption[];
   deckSize: number;
+  minToStart: number;
   warm: WarmState;
   warmProgress: { done: number; total: number };
   deck?: Movie[];
@@ -74,7 +77,9 @@ const initialState: State = {
   genreMode: "SHARED",
   genreProgress: { picked: 0, total: 0 },
   categories: [],
+  playlists: [],
   deckSize: 0,
+  minToStart: DECK_MIN_TO_START,
   warm: "COLD",
   warmProgress: { done: 0, total: 0 },
   progress: {},
@@ -90,10 +95,11 @@ type Action =
   | { type: "PLAYER_PRESENCE"; id: string; connected: boolean }
   | { type: "PEOPLE_RESULTS"; q: string; role: "DIRECTOR" | "ACTOR"; people: PersonResult[] }
   | { type: "CATEGORIES"; categories: CategoryOption[] }
+  | { type: "PLAYLISTS"; playlists: PlaylistOption[] }
   | { type: "GENRE_MODE"; mode: GenreMode }
   | { type: "SOLO_MODE"; solo: boolean }
   | { type: "GENRE_PROGRESS"; picked: number; total: number }
-  | { type: "PREVIEW"; deckSize: number }
+  | { type: "PREVIEW"; deckSize: number; minToStart: number }
   | { type: "WARMING"; warm: WarmState; done: number; total: number }
   | { type: "DECK_MANIFEST"; deckHash: string; assetUrls: string[] }
   | { type: "DECK_DEALT"; movies: Movie[] }
@@ -129,7 +135,9 @@ function reducer(state: State, action: Action): State {
         genreMode: action.dto.genreMode,
         genreProgress: action.dto.genreProgress,
         categories: action.dto.categories,
+        playlists: action.dto.playlists,
         deckSize: action.dto.deckSize,
+        minToStart: action.dto.minToStart,
         warm: action.dto.warm,
         warmProgress: action.dto.warmProgress,
         deck: action.dto.deck,
@@ -159,6 +167,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, peopleResults: { ...state.peopleResults, [action.role]: { q: action.q, people: action.people } } };
     case "CATEGORIES":
       return { ...state, categories: action.categories, phase: "LOBBY" };
+    case "PLAYLISTS":
+      return { ...state, playlists: action.playlists };
     case "GENRE_MODE":
       // Server resets everyone's picks on a mode change — mirror that locally
       // so a guest's chip selection doesn't go stale (it was cleared server-side).
@@ -168,7 +178,7 @@ function reducer(state: State, action: Action): State {
     case "GENRE_PROGRESS":
       return { ...state, genreProgress: { picked: action.picked, total: action.total } };
     case "PREVIEW":
-      return { ...state, deckSize: action.deckSize };
+      return { ...state, deckSize: action.deckSize, minToStart: action.minToStart };
     case "WARMING":
       return { ...state, warm: action.warm, warmProgress: { done: action.done, total: action.total } };
     case "DECK_MANIFEST":
@@ -249,7 +259,7 @@ type RoomApi = {
   rejoin: () => void;
   leaveRoom: () => void;
   setFilters: (filters: DeckFilters) => void;
-  setGenres: (categories: CategoryId[]) => void;
+  setGenres: (categories: PickId[]) => void;
   setGenreMode: (mode: GenreMode) => void;
   setSolo: (solo: boolean) => void;
   searchPeople: (q: string, role: "DIRECTOR" | "ACTOR") => void;
@@ -281,10 +291,11 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     socket.on("player:presence", (p) => dispatch({ type: "PLAYER_PRESENCE", ...p }));
     socket.on("people:results", (p) => dispatch({ type: "PEOPLE_RESULTS", ...p }));
     socket.on("lobby:categories", (categories) => dispatch({ type: "CATEGORIES", categories }));
+    socket.on("lobby:playlists", (playlists) => dispatch({ type: "PLAYLISTS", playlists }));
     socket.on("lobby:genreMode", (p) => dispatch({ type: "GENRE_MODE", mode: p.mode }));
     socket.on("lobby:solo", (p) => dispatch({ type: "SOLO_MODE", solo: p.solo }));
     socket.on("lobby:genreProgress", (p) => dispatch({ type: "GENRE_PROGRESS", ...p }));
-    socket.on("lobby:preview", (p) => dispatch({ type: "PREVIEW", deckSize: p.deckSize }));
+    socket.on("lobby:preview", (p) => dispatch({ type: "PREVIEW", deckSize: p.deckSize, minToStart: p.minToStart }));
     socket.on("lobby:warming", (p) => dispatch({ type: "WARMING", ...p }));
     socket.on("deck:manifest", (p) => dispatch({ type: "DECK_MANIFEST", deckHash: p.deckHash, assetUrls: p.assetUrls }));
     socket.on("deck:dealt", (p) => dispatch({ type: "DECK_DEALT", movies: p.movies }));
@@ -363,7 +374,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setFilters = useCallback((filters: DeckFilters) => socket.emit("lobby:filters", filters), []);
-  const setGenres = useCallback((categories: CategoryId[]) => socket.emit("lobby:genres", { categories }), []);
+  const setGenres = useCallback((categories: PickId[]) => socket.emit("lobby:genres", { categories }), []);
   const setGenreMode = useCallback((mode: GenreMode) => socket.emit("lobby:genreMode", { mode }), []);
   const setSolo = useCallback((solo: boolean) => socket.emit("lobby:solo", { solo }), []);
   const searchPeopleFn = useCallback((q: string, role: "DIRECTOR" | "ACTOR") => socket.emit("people:search", { q, role }), []);

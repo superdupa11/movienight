@@ -1,39 +1,53 @@
-import type { CategoryId, CategoryOption } from "../../shared/types";
+import type { CategoryOption, PickId, PlaylistOption } from "../../shared/types";
 import { CATEGORY_GREY_OUT_BELOW } from "../../shared/types";
 
 type Props = {
   categories: CategoryOption[];
-  value: CategoryId[];
-  onToggle: (category: CategoryId) => void;
+  playlists: PlaylistOption[];
+  value: PickId[];
+  onToggle: (pick: PickId) => void;
 };
 
 // category.count is already filter-aware (server recomputes it against the
 // room's active DeckFilters on lobby:filters) — see src/server/deck/filters.ts.
-export default function CategoryPicker({ categories, value, onToggle }: Props) {
+// Playlists are picks too (PROTOCOL §3 "Playlists as picks"), listed in their
+// own section; bars and deck share are measured across both.
+export default function CategoryPicker({ categories, playlists, value, onToggle }: Props) {
   const sorted = [...categories].sort((a, b) => a.label.localeCompare(b.label));
-  const maxEligible = Math.max(1, ...categories.map((c) => c.count));
+  const sortedPlaylists = [...playlists].sort((a, b) => a.label.localeCompare(b.label));
+  const all: { id: PickId; count: number }[] = [...categories, ...playlists];
+  const maxEligible = Math.max(1, ...all.map((c) => c.count));
   const selectedTotal = Math.max(
     1,
-    categories.filter((c) => value.includes(c.id)).reduce((sum, c) => sum + c.count, 0),
+    all.filter((c) => value.includes(c.id)).reduce((sum, c) => sum + c.count, 0),
   );
+
+  function row(c: { id: PickId; label: string; count: number }, greyBelow: number) {
+    const selected = value.includes(c.id);
+    return (
+      <GenreRow
+        key={c.id}
+        label={c.label}
+        count={c.count}
+        selected={selected}
+        barPct={Math.max(2, Math.round((c.count / maxEligible) * 100))}
+        sharePct={Math.round((c.count / selectedTotal) * 100)}
+        greyed={!selected && c.count < greyBelow}
+        onClick={() => onToggle(c.id)}
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col gap-1">
-      {sorted.map((c) => {
-        const selected = value.includes(c.id);
-        return (
-          <GenreRow
-            key={c.id}
-            label={c.label}
-            count={c.count}
-            selected={selected}
-            barPct={Math.max(2, Math.round((c.count / maxEligible) * 100))}
-            sharePct={Math.round((c.count / selectedTotal) * 100)}
-            greyed={!selected && c.count < CATEGORY_GREY_OUT_BELOW}
-            onClick={() => onToggle(c.id)}
-          />
-        );
-      })}
+      {sorted.map((c) => row(c, CATEGORY_GREY_OUT_BELOW))}
+      {sortedPlaylists.length > 0 && (
+        <>
+          <p className="ml-[2px] mt-3 mb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-white/40">Your playlists</p>
+          {/* A playlist is a deliberate shortlist — only an empty one is greyed. */}
+          {sortedPlaylists.map((p) => row(p, 1))}
+        </>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DECK_LIMIT_MAX, PLAYLIST_PLAY_ALL_MAX } from "../../shared/types.js";
 import { setPlaylistItems } from "../db/playlists.js";
 import type { CastStatus } from "../plex/playback.js";
 import { registerPlaylistRoutes } from "../routes/playlists.js";
@@ -160,6 +161,48 @@ describe("playlist routes", () => {
     expect(res.statusCode).toBe(202);
     expect(res.json().state).toBe("LAUNCHING");
     expect(mockCastToCandidate).toHaveBeenCalledWith(expect.objectContaining({ id: "d1" }), [c, a, b], expect.any(Function));
+    onStatus?.({ state: "PLAYING" });
+  });
+
+  it("PATCH accepts up to DECK_LIMIT_MAX titles (playlists double as deck sources) and rejects more", async () => {
+    const db = createTestDb();
+    const movieIds = Array.from({ length: DECK_LIMIT_MAX + 1 }, () => seedMovie(db));
+    const app = buildApp(db);
+    const created = await createViaRoute(app, "Big List");
+
+    const tooMany = await app.inject({ method: "PATCH", url: `/api/playlists/${created.id}`, payload: { movieIds } });
+    expect(tooMany.statusCode).toBe(400);
+
+    const atCap = await app.inject({
+      method: "PATCH",
+      url: `/api/playlists/${created.id}`,
+      payload: { movieIds: movieIds.slice(0, DECK_LIMIT_MAX) },
+    });
+    expect(atCap.statusCode).toBe(200);
+    expect(atCap.json().itemCount).toBe(DECK_LIMIT_MAX);
+  });
+
+  it("cast: Play all queues only the first PLAYLIST_PLAY_ALL_MAX titles, in order", async () => {
+    const db = createTestDb();
+    const movieIds = Array.from({ length: PLAYLIST_PLAY_ALL_MAX + 10 }, () => seedMovie(db));
+    const app = buildApp(db);
+    const created = await createViaRoute(app, "Marathon");
+    setPlaylistItems(db, created.id, movieIds);
+    mockCandidates.mockResolvedValue([device("d1")]);
+    let onStatus: ((s: CastStatus) => void) | undefined;
+    mockCastToCandidate.mockImplementation((_device, _ratingKeys, cb) => {
+      onStatus = cb;
+      return Promise.resolve();
+    });
+
+    const res = await app.inject({ method: "POST", url: `/api/playlists/${created.id}/cast`, payload: {} });
+
+    expect(res.statusCode).toBe(202);
+    expect(mockCastToCandidate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "d1" }),
+      movieIds.slice(0, PLAYLIST_PLAY_ALL_MAX),
+      expect.any(Function),
+    );
     onStatus?.({ state: "PLAYING" });
   });
 });

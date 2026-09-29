@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { CastStartResponse, PlaylistDTO, PlaylistSummary } from "../../shared/types.js";
+import { DECK_LIMIT_MAX, PLAYLIST_PLAY_ALL_MAX, type CastStartResponse, type PlaylistDTO, type PlaylistSummary } from "../../shared/types.js";
 import { assembleMovies } from "../deck/assemble.js";
 import {
   createPlaylist,
@@ -19,12 +19,13 @@ const createPlaylistSchema = z.object({
   name: z.string().trim().min(1).max(60),
 });
 
-// 50 caps the comma-joined PlayQueue URI (§7.4) at a sane length rather than
-// letting a pathologically long playlist risk a rejected request.
+// Playlists double as room deck sources (§3 "Playlists as picks"), so they
+// can hold a full deck's worth of titles. Casting the whole list is capped
+// separately (PLAYLIST_PLAY_ALL_MAX) — that's what bounds the PlayQueue URI.
 const updatePlaylistSchema = z
   .object({
     name: z.string().trim().min(1).max(60).optional(),
-    movieIds: z.array(z.string().min(1)).max(50).optional(),
+    movieIds: z.array(z.string().min(1)).max(DECK_LIMIT_MAX).optional(),
   })
   .refine((v) => v.name !== undefined || v.movieIds !== undefined, "Nothing to update");
 
@@ -34,7 +35,8 @@ const castBodySchema = z.object({
 
 /**
  * Custom playlists (docs/PROTOCOL.md §7.4): a curated, ordered list of
- * titles, cast together as one Plex PlayQueue. Global config like
+ * titles, cast together as one Plex PlayQueue and pickable as a room deck
+ * source. Global config like
  * `tv_device`, managed over REST like `routes/devices.ts`. Casting reuses
  * the same `resolveCastRequest` (`plex/castJobs.ts`) that backs
  * `POST /api/cast` (§7.3) — just with the playlist's full ordered movie ids
@@ -85,7 +87,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: Database.Databa
     const parsed = castBodySchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Malformed cast request" });
 
-    const result = await resolveCastRequest(db, movieIds, parsed.data.deviceId);
+    const result = await resolveCastRequest(db, movieIds.slice(0, PLAYLIST_PLAY_ALL_MAX), parsed.data.deviceId);
     switch (result.kind) {
       case "noCandidates":
         return reply.code(409).send({

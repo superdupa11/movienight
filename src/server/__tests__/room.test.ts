@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DECK_MIN_PLAYLIST_TO_START, DECK_MIN_TO_START, playlistPickId } from "../../shared/types.js";
+import { createPlaylist, setPlaylistItems } from "../db/playlists.js";
 import type { AppServer } from "../rooms/ioTypes.js";
 import { Room } from "../rooms/Room.js";
 import { createTestDb, seedMovie } from "./testDb.js";
@@ -15,7 +17,7 @@ vi.mock("../deck/prewarm.js", async () => {
     prewarmDeck: async (
       db: Database.Database,
       f: import("../../shared/types.js").DeckFilters,
-      categoryGroups: import("../../shared/types.js").CategoryId[][],
+      categoryGroups: import("../../shared/types.js").PickId[][],
     ) => {
       const qualifyingCount = filters.countQualifying(db, f, categoryGroups);
       return {
@@ -501,6 +503,87 @@ describe("Room state machine", () => {
       const result = room.setGenreMode("p2", "PERSONAL");
       expect(result).toEqual({ ok: false, error: "ERR_NOT_HOST", message: undefined });
       expect(room.genreMode).toBe("SHARED");
+    });
+  });
+
+  describe("playlist picks", () => {
+    function playlistWith(target: Database.Database, movieIds: string[]) {
+      const { id } = createPlaylist(target, "Faves");
+      setPlaylistItems(target, id, movieIds);
+      return playlistPickId(id);
+    }
+
+    it("a playlist-only deck can start below the genre floor, down to DECK_MIN_PLAYLIST_TO_START", async () => {
+      const { io, emitted } = fakeIo();
+      const favorites = ids.slice(0, 3);
+      const pick = playlistWith(db, favorites);
+
+      const room = new Room("ABCD", "host", io, db);
+      joinPlayer(room, "host");
+      joinPlayer(room, "p2");
+      room.setGenrePicks("host", [pick]);
+      await warmUp(room);
+
+      const preview = emitted.filter((e) => e.event === "lobby:preview").at(-1)?.payload;
+      expect(preview).toEqual({ deckSize: 3, minToStart: DECK_MIN_PLAYLIST_TO_START });
+      expect(room.buildStateDTO("host", "t").minToStart).toBe(DECK_MIN_PLAYLIST_TO_START);
+
+      const start = await room.startSession("host");
+      expect(start.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(new Set(room.playerDecks.get("host")?.map((m) => m.id))).toEqual(new Set(favorites));
+    });
+
+    it("a one-title playlist is still too small", async () => {
+      const { io } = fakeIo();
+      const room = new Room("ABCD", "host", io, db);
+      joinPlayer(room, "host");
+      joinPlayer(room, "p2");
+      room.setGenrePicks("host", [playlistWith(db, [ids[0] as string])]);
+      await warmUp(room);
+
+      const result = await room.startSession("host");
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toBe("ERR_DECK_TOO_SMALL");
+    });
+
+    it("mixing a genre into the same picks keeps the normal floor", async () => {
+      const { io } = fakeIo();
+      const mixedDb = createTestDb();
+      const faves = Array.from({ length: 3 }, () => seedMovie(mixedDb, { categories: ["DRAMA"] }));
+      Array.from({ length: 2 }, () => seedMovie(mixedDb, { categories: ["COMEDY"] }));
+      const pick = playlistWith(mixedDb, faves);
+
+      const room = new Room("ABCD", "host", io, mixedDb);
+      joinPlayer(room, "host");
+      joinPlayer(room, "p2");
+      room.setGenrePicks("host", ["COMEDY", pick]);
+      await warmUp(room);
+
+      expect(room.buildStateDTO("host", "t").minToStart).toBe(DECK_MIN_TO_START);
+      const result = await room.startSession("host");
+      expect(result.ok).toBe(false); // 3 faves + 2 comedies = 5 < 8
+      if (!result.ok) expect(result.error).toBe("ERR_DECK_TOO_SMALL");
+    });
+
+    it("drops a pick for a playlist that doesn't exist", () => {
+      const { io } = fakeIo();
+      const room = new Room("ABCD", "host", io, db);
+      joinPlayer(room, "host");
+      room.setGenrePicks("host", ["COMEDY", playlistPickId("no-such-playlist")]);
+      expect(room.genrePicks.get("host")).toEqual(["COMEDY"]);
+    });
+
+    it("room:state and lobby:playlists offer every playlist with a filter-aware count", () => {
+      const { io, emitted } = fakeIo();
+      const pick = playlistWith(db, ids.slice(0, 4));
+
+      const room = new Room("ABCD", "host", io, db);
+      joinPlayer(room, "host");
+
+      const expected = [{ id: pick, label: "Faves", count: 4 }];
+      expect(room.buildStateDTO("host", "t").playlists).toEqual(expected);
+      expect(emitted.filter((e) => e.event === "lobby:playlists").at(-1)?.payload).toEqual(expected);
     });
   });
 });

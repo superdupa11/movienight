@@ -13,6 +13,9 @@
 //     are delivered per-socket in PERSONAL mode (same payload shape either way)
 //   - the old `limit`-based deck-size cap is gone; a genre selection deals its
 //     full matching set (DECK_LIMIT_MAX remains only as a technical ceiling)
+//   - custom playlists (§7.4) are pickable alongside genres as `playlist:<id>`
+//     PickIds — same OR-within/AND-across semantics, and a deck built only
+//     from playlists starts at DECK_MIN_PLAYLIST_TO_START (see §3)
 
 export type CategoryId =
   | "COMEDY"
@@ -49,6 +52,28 @@ export const CATEGORY_LABELS: Record<CategoryId, string> = {
   DOCUMENTARY: "Documentary",
 };
 
+/**
+ * One entry in a player's pick list: a curated genre or a custom playlist
+ * (docs/PROTOCOL.md §3 "Playlists as picks"). Both combine identically —
+ * OR within one player's picks, AND across players in SHARED mode.
+ */
+export type PlaylistPickId = `playlist:${string}`;
+export type PickId = CategoryId | PlaylistPickId;
+
+const PLAYLIST_PICK_PREFIX = "playlist:";
+
+export function isPlaylistPick(pick: string): pick is PlaylistPickId {
+  return pick.startsWith(PLAYLIST_PICK_PREFIX);
+}
+
+export function playlistPickId(playlistId: string): PlaylistPickId {
+  return `${PLAYLIST_PICK_PREFIX}${playlistId}`;
+}
+
+export function playlistIdOf(pick: PlaylistPickId): string {
+  return pick.slice(PLAYLIST_PICK_PREFIX.length);
+}
+
 export type RoomPhase = "LOBBY" | "BUILDING" | "VOTING" | "MATCHED" | "RUNOFF" | "RESOLVED";
 
 /**
@@ -82,6 +107,10 @@ export const DEFAULT_FILTERS: DeckFilters = {};
 // category" selection producing an unbounded deck.
 export const DECK_LIMIT_MAX = 300;
 export const DECK_MIN_TO_START = 8;
+// A playlist is a deliberately curated shortlist, so a small one is the point
+// rather than a filter accident — 2 is the smallest deck where a vote means
+// anything. Applies when some player's picks are playlists only (§3).
+export const DECK_MIN_PLAYLIST_TO_START = 2;
 export const CATEGORY_GREY_OUT_BELOW = 5;
 export const PERSON_MIN_MOVIES_FOR_TYPEAHEAD = 2;
 export const DISCONNECT_GRACE_MS = 90_000;
@@ -120,6 +149,8 @@ export type Player = {
 };
 
 export type CategoryOption = { id: CategoryId; label: string; count: number };
+// Same shape as CategoryOption, for a custom playlist offered as a pick.
+export type PlaylistOption = { id: PlaylistPickId; label: string; count: number };
 
 export type WarmState = "COLD" | "WARMING" | "READY";
 
@@ -135,13 +166,20 @@ export type RoomStateDTO = {
   phase: RoomPhase;
   hostId: string;
   solo: boolean;
-  you: { id: string; token: string; categories: CategoryId[] };
+  you: { id: string; token: string; categories: PickId[] };
   players: Player[];
   filters: DeckFilters;
   genreMode: GenreMode;
   genreProgress: { picked: number; total: number };
   categories: CategoryOption[];
+  // Addition beyond the literal §2 table — custom playlists offered as picks
+  // (§3 "Playlists as picks"), with filter-aware counts like `categories`.
+  playlists: PlaylistOption[];
   deckSize: number;
+  // This viewer's start floor: DECK_MIN_TO_START, or DECK_MIN_PLAYLIST_TO_START
+  // when the deck is bounded by playlist-only picks. Server-computed because
+  // in SHARED mode a client can't see other players' picks.
+  minToStart: number;
   warm: WarmState;
   warmProgress: { done: number; total: number };
   deck?: Movie[];
@@ -209,6 +247,11 @@ export type CastStartResponse = CastJobStatusDTO | { needsDevice: true; devices:
 // shape §7.3 already established for room-independent casting.
 export type PlaylistSummary = { id: string; name: string; itemCount: number; updatedAt: number };
 export type PlaylistDTO = { id: string; name: string; movies: Movie[] };
+// Caps the comma-joined PlayQueue URI (§7.4) at a sane length rather than
+// letting a long playlist risk a rejected request — "Play all" queues the
+// first N titles in playlist order. The playlist itself can hold up to
+// DECK_LIMIT_MAX, since it also serves as a room deck source (§3).
+export const PLAYLIST_PLAY_ALL_MAX = 50;
 
 export const ERROR_CODES = [
   "ERR_ROOM_LOCKED",
@@ -231,7 +274,7 @@ export type ClientToServerEvents = {
   // Additions beyond the literal §4 table — genre picking moved from a
   // host-only single-select inside `lobby:filters` to a guest-editable
   // multi-select with its own aggregation mode.
-  "lobby:genres": (payload: { categories: CategoryId[] }) => void;
+  "lobby:genres": (payload: { categories: PickId[] }) => void;
   "lobby:genreMode": (payload: { mode: GenreMode }) => void;
   // Addition beyond the literal §4 table — solo is no longer fixed at
   // `room:create`; the host can flip it from the lobby once they know who
@@ -279,6 +322,9 @@ export type ServerToClientEvents = {
   // no other way to route a response to the right box. Flagged as a spec gap.
   "people:results": (payload: { q: string; role: "DIRECTOR" | "ACTOR"; people: PersonResult[] }) => void;
   "lobby:categories": (payload: CategoryOption[]) => void;
+  // Addition: companion to lobby:categories for custom playlists, emitted
+  // alongside it on every recompute.
+  "lobby:playlists": (payload: PlaylistOption[]) => void;
   // Live-update broadcast for a mid-lobby mode toggle — room:state covers the
   // join/rejoin snapshot, this covers everyone already connected.
   "lobby:genreMode": (payload: { mode: GenreMode }) => void;
@@ -292,7 +338,8 @@ export type ServerToClientEvents = {
   // dropped — multi-select means there's no single "current category" to
   // report). Delivery target depends on GenreMode: room-wide broadcast in
   // SHARED, per-socket in PERSONAL — invisible to the client either way.
-  "lobby:preview": (payload: { deckSize: number }) => void;
+  // `minToStart` is an addition — see RoomStateDTO.minToStart.
+  "lobby:preview": (payload: { deckSize: number; minToStart: number }) => void;
   "lobby:warming": (payload: { warm: WarmState; done: number; total: number }) => void;
   "deck:manifest": (payload: { deckHash: string; assetUrls: string[] }) => void;
   "deck:dealt": (payload: { movies: Movie[]; phase: "VOTING" }) => void;

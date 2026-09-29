@@ -1,8 +1,16 @@
 import type Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS } from "../../shared/types.js";
+import { DEFAULT_FILTERS, playlistPickId } from "../../shared/types.js";
 import { setMoviePeople, upsertPerson } from "../db/people.js";
-import { canonicalizeFilters, countQualifying, getCategoryOptions, getQualifyingMovieIds } from "../deck/filters.js";
+import { createPlaylist, getPlaylistStamp, setPlaylistItems } from "../db/playlists.js";
+import { computeDeckHash } from "../deck/deckHash.js";
+import {
+  canonicalizeFilters,
+  countQualifying,
+  getCategoryOptions,
+  getPlaylistOptions,
+  getQualifyingMovieIds,
+} from "../deck/filters.js";
 import { createTestDb, seedMovie } from "./testDb.js";
 
 describe("deck filters", () => {
@@ -130,5 +138,63 @@ describe("deck filters", () => {
     const a = canonicalizeFilters(DEFAULT_FILTERS, [["HORROR"]]);
     const b = canonicalizeFilters(DEFAULT_FILTERS, [["HORROR"], []]);
     expect(a).toBe(b);
+  });
+
+  describe("playlists as picks", () => {
+    function playlistWith(name: string, movieIds: string[]) {
+      const { id } = createPlaylist(db, name);
+      setPlaylistItems(db, id, movieIds);
+      return id;
+    }
+
+    it("a playlist pick matches only its members", () => {
+      const a = seedMovie(db, { categories: ["HORROR"] });
+      const b = seedMovie(db, { categories: ["COMEDY"] });
+      seedMovie(db, { categories: ["COMEDY"] });
+      const pl = playlistWith("Faves", [a, b]);
+
+      expect(new Set(getQualifyingMovieIds(db, DEFAULT_FILTERS, [[playlistPickId(pl)]]))).toEqual(new Set([a, b]));
+    });
+
+    it("a playlist and a genre in one group are OR-combined", () => {
+      const inList = seedMovie(db, { categories: ["DRAMA"] });
+      const comedy = seedMovie(db, { categories: ["COMEDY"] });
+      seedMovie(db, { categories: ["HORROR"] });
+      const pl = playlistWith("Faves", [inList]);
+
+      const ids = getQualifyingMovieIds(db, DEFAULT_FILTERS, [["COMEDY", playlistPickId(pl)]]);
+      expect(new Set(ids)).toEqual(new Set([inList, comedy]));
+    });
+
+    it("a playlist group and a genre group (different players) are AND-combined", () => {
+      const horrorFave = seedMovie(db, { categories: ["HORROR"] });
+      const comedyFave = seedMovie(db, { categories: ["COMEDY"] });
+      seedMovie(db, { categories: ["HORROR"] });
+      const pl = playlistWith("Faves", [horrorFave, comedyFave]);
+
+      expect(getQualifyingMovieIds(db, DEFAULT_FILTERS, [[playlistPickId(pl)], ["HORROR"]])).toEqual([horrorFave]);
+    });
+
+    it("playlist option counts respect the host-controlled filters", () => {
+      const unwatched = seedMovie(db, { viewCount: 0 });
+      const watched = seedMovie(db, { viewCount: 4 });
+      const pl = playlistWith("Faves", [unwatched, watched]);
+
+      const [option] = getPlaylistOptions(db, { ...DEFAULT_FILTERS, unwatchedOnly: true });
+      expect(option).toEqual({ id: playlistPickId(pl), label: "Faves", count: 1 });
+    });
+
+    it("editing a playlist changes the deckHash, so a stale cached deck isn't reused", () => {
+      const a = seedMovie(db);
+      const b = seedMovie(db);
+      const pl = playlistWith("Faves", [a]);
+      const groups = [[playlistPickId(pl)]];
+      const before = computeDeckHash(DEFAULT_FILTERS, groups, 1, getPlaylistStamp(db, [pl]));
+
+      setPlaylistItems(db, pl, [a, b]);
+      const after = computeDeckHash(DEFAULT_FILTERS, groups, 1, getPlaylistStamp(db, [pl]));
+
+      expect(after).not.toBe(before);
+    });
   });
 });

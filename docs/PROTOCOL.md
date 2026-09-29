@@ -213,16 +213,43 @@ Typeahead should only offer people who appear in **2 or more** movies. A single-
 credit actor is a guaranteed dead end, and suggesting them is the app inviting the
 host to break it.
 
+### Playlists as picks
 
+A custom playlist (§7.4) is offered in the lobby picker right beside the curated
+genres, so a group can vote within a hand-picked shortlist ("our comfort
+movies") the same way they'd vote within Comedy. On the wire a pick is a
+`PickId`: either a `CategoryId` or `playlist:<playlistId>`.
+
+- **Same combination rules as genres.** Within one player's picks everything is
+  OR'd: "Comedy + Date Night" means either. Across players in SHARED mode it's
+  still AND, and PERSONAL mode stays per-player. A playlist is just another
+  alternative inside a player's OR-group:
+  `EXISTS(movie_category …) OR EXISTS(playlist_item …)`.
+- **Lower floor when the deck *is* the playlist.** If any player's non-empty picks
+  are playlists only, the deck can't be bigger than those lists, and a small
+  deck is the whole point rather than a filter accident. The start floor drops
+  from 8 to `DECK_MIN_PLAYLIST_TO_START` = 2, the smallest deck where a vote
+  means anything. Adding any genre to that player's picks restores the floor of
+  8. The server computes the floor and sends it as `minToStart` on
+  `lobby:preview` and `room:state`, because in SHARED mode a client can't see
+  the other players' picks.
+- **Counts like genre chips.** `lobby:playlists` (sent alongside
+  `lobby:categories`) carries `{ id, label, count }` per playlist, counted
+  against the host's filters. Only an empty playlist is greyed out, not one
+  under the genre threshold of 5.
+- **Validation.** Picks for unknown playlist ids are dropped server-side. A
+  playlist deleted mid-lobby simply matches nothing.
 
 ### Caching the resolved deck
 
 Cache on a hash of the filters, not on the room:
 
 ```ts
-deckHash = sha1(canonicalize(filters) + libraryVersion)
+deckHash = sha1(canonicalize(filters) + libraryVersion + playlistStamp)
 // libraryVersion = MAX(updated_at) from the movies table — a nightly
 // ingest run bumps it and invalidates every cached deck for free.
+// playlistStamp = membership of any picked playlists — editing a playlist
+// never touches libraryVersion, so it needs its own invalidation.
 
 type CachedDeck = {
   movieIds: string[];        // pre-shuffle; deck order is per-session
@@ -364,7 +391,8 @@ silently ignoring — you'll want the log line when the UI lets something throug
 | `player:presence` | `{ id, connected }` | all |
 | `people:results` | `{ q, people: {id,name,movieCount}[] }` | host only |
 | `lobby:categories` | `CategoryOption[]` | all — recomputed on every filter change |
-| `lobby:preview` | `{ deckSize, category }` | all (so guests see the trim too) |
+| `lobby:playlists` | `{ id: PickId, label, count }[]` | all — sent alongside `lobby:categories` (§3 "Playlists as picks") |
+| `lobby:preview` | `{ deckSize, minToStart }` | all (so guests see the trim too) — `minToStart` is 8, or 2 for playlist-only picks |
 | `lobby:warming` | `{ warm, done, total }` | all — drives the host's start button |
 | `deck:manifest` | `{ deckHash, assetUrls }` | all, on entering `BUILDING` |
 | `deck:dealt` | `{ movies, phase: 'VOTING' }` | all |
@@ -786,9 +814,10 @@ reflect a cast that came from search.
 ### 7.4 Custom Playlists
 
 A curated, ordered list of titles the host builds ahead of time from the
-Landing screen ("Manage Playlists," beside "Manage Devices") and casts as a
-group — one "Play on TV" tap queues the whole list on a saved Plex device,
-rather than casting one title at a time. Global config, not room state, like
+Landing screen ("Manage Playlists," beside "Manage Devices"). From there it
+can be played three ways: "Play all" queues the list on a saved Plex device,
+"Surprise me" casts one random member, and ▶ on a row casts that title. It is
+also offered as a pick in every room lobby (§3 "Playlists as picks"). Global config, not room state, like
 `tv_device` — the same playlists are available regardless of which room (if
 any) is active.
 
@@ -825,9 +854,17 @@ built, room-independent casting already had a working, precedented shape
 | `GET /api/playlists` | — | `PlaylistSummary[]` | `{ id, name, itemCount, updatedAt }` |
 | `GET /api/playlists/:id` | — | `PlaylistDTO` | `{ id, name, movies }` — movies assembled via `assembleMovies` (same as deck cards), in stored `position` order. 404 if unknown. |
 | `POST /api/playlists` | `{ name }` | `PlaylistSummary` | |
-| `PATCH /api/playlists/:id` | `{ name?, movieIds? }` | `PlaylistSummary` | Either field alone is fine; `movieIds` replaces the list wholesale (dedupes, re-sequences `position`). Capped at 50 items — bounds the PlayQueue URI below at a sane length. 404 if unknown. |
+| `PATCH /api/playlists/:id` | `{ name?, movieIds? }` | `PlaylistSummary` | Either field alone is fine; `movieIds` replaces the list wholesale (dedupes, re-sequences `position`). Capped at `DECK_LIMIT_MAX` (300) items, since a playlist is also a room deck source (§3). 404 if unknown. |
 | `DELETE /api/playlists/:id` | — | `204` | |
-| `POST /api/playlists/:id/cast` | `{ deviceId? }` | Same `CastStartResponse` shape as `POST /api/cast` (§7.3) | 404 unknown playlist, 400 if it has zero items, otherwise identical 409/`needsDevice`/202 branches as §7.3, driven by the same `resolveCastRequest` helper. |
+| `POST /api/playlists/:id/cast` | `{ deviceId? }` | Same `CastStartResponse` shape as `POST /api/cast` (§7.3) | "Play all". Queues the first `PLAYLIST_PLAY_ALL_MAX` (50) titles in order, which bounds the PlayQueue URI below at a sane length. 404 unknown playlist, 400 if it has zero items, otherwise identical 409/`needsDevice`/202 branches as §7.3, driven by the same `resolveCastRequest` helper. |
+
+**Single-title and random play** reuse `POST /api/cast { movieId }` (§7.3)
+directly, with no playlist-specific endpoint. The editor's per-row ▶ casts
+that title, and "Surprise me" picks one member at random on the client and
+casts it the same way. Invariant #2 isn't in play here: there's no room, and
+`/api/cast` already validates the id against the library. The random pick is
+made once and re-sent unchanged if the cast then asks for a device
+(`needsDevice`), so choosing a TV doesn't re-roll the movie.
 
 **Casting reuses §7.1/§7.3's machinery, generalized to a list.**
 `playOnDevice`/`castToTv`/`castToActiveDevice` (`plex/playback.ts`) took a

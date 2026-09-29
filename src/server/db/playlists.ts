@@ -55,3 +55,21 @@ export function setPlaylistItems(db: Database.Database, id: string, movieIds: st
   });
   run();
 }
+
+/**
+ * Membership fingerprint for the given playlists — folded into the deckHash
+ * so editing a playlist invalidates any deck cached from it (libraryVersion
+ * alone only moves on nightly ingest). Content-based rather than
+ * `updated_at`, which can collide for two edits in the same millisecond.
+ */
+export function getPlaylistStamp(db: Database.Database, ids: string[]): string {
+  if (ids.length === 0) return "";
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = db
+    .prepare(
+      `SELECT playlist_id AS playlistId, movie_id AS movieId FROM playlist_item
+       WHERE playlist_id IN (${placeholders}) ORDER BY playlist_id, movie_id`,
+    )
+    .all(...ids) as { playlistId: string; movieId: string }[];
+  return rows.map((r) => `${r.playlistId}:${r.movieId}`).join(",");
+}
