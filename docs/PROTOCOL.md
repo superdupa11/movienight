@@ -350,7 +350,13 @@ nightly:
   5. upsert person + movie_person from the tags (dedupe on plex_tag_id)
   6. fetch thumb + art, transcode to webp, cache to disk
   7. upsert movies
+  8. prune rows whose ratingKey no longer appears in any section (deleted, or
+     replaced by a new file under a new ratingKey), plus their cached art
 ```
+
+Step 8 only runs after every section listed successfully (any fetch error
+aborts the run first) and is skipped if Plex returned zero movies overall — a
+glitchy empty response must not wipe the table.
 
 Step 6 matters more than it looks. Forty posters loading from a cold Plex
 transcoder is a visibly janky first card. Cache them as ~400×600 webp on disk and
@@ -719,17 +725,24 @@ enabling it is the actual operational fix, since it addresses the cause
 
 Once a cast reaches `PLAYING` on a device with a saved IP, the server arms a
 sleep timer (`src/server/tv/sleepTimer.ts`) that turns the TV off once the
-movie is actually done — not a fixed number of minutes after cast, a wall
-clock timer that would either fire early (paused for a bathroom break) or
-never account for someone rewinding a scene. Instead it polls PMS
-`GET /status/sessions` every minute for a live session on that device's
-`plexMachineIdentifier` (`isSessionActive` in `playback.ts`) — playing,
-paused, or buffering all count as "still watching," only the session
-disappearing entirely counts as done. After 3 consecutive misses (~3 min, to
-ride out a momentary blip rather than misreading one) it sends `KEY_POWER` to
-the TV and stops. A hard 6h ceiling backstops the poll loop regardless, same
-motivation as the launch-connection fix above: nothing here should be able
-to run silently for days if a check gets stuck. `plex:sleepTimer` broadcasts
+movie is actually done. The runtime alone isn't enough: a wall-clock timer
+would fire early if the movie was paused for a bathroom break, or if someone
+rewound a scene. So the timer first waits out the expected runtime (the
+summed `movies.runtime` of what was cast, from the local DB — no Plex call),
+then polls PMS `GET /status/sessions` every 5 minutes for a live session on
+that device's `plexMachineIdentifier` (`listDeviceSessions` in
+`playback.ts`). A session is live if it's paused, or if it's playing and its
+`viewOffset` has moved since the previous poll. Presence alone isn't enough:
+PMS can keep a stale "ghost" session listed after a title is replaced
+mid-play. A session that stays listed but frozen held the original
+presence-only check open, so the TV never turned off after a replaced title.
+When a poll finds nothing live, the timer checks again 1 minute later so it
+doesn't misread a momentary blip. If that second check also finds nothing,
+it sends `KEY_POWER` to the TV and stops. A hard ceiling 4h past the expected
+end backstops the loop regardless. This has the same motivation as the
+launch-connection fix above: nothing here should be able to run silently for
+days, whether a check gets stuck or a session sits paused forever.
+`plex:sleepTimer` broadcasts
 `ARMED` / `FIRED` / `CANCELLED` / `ERROR` to the room; the host can cancel
 early with `plex:cancelSleepTimer` (e.g. people are still hanging out after
 the movie) — the room remembers the last device it cast to specifically so
@@ -837,8 +850,8 @@ CREATE TABLE playlist_item (
 CREATE INDEX idx_playlist_item_order ON playlist_item (playlist_id, position);
 ```
 
-`movie_id` cascades off `movies` (nightly ingest never deletes a row today,
-so this is a safety net rather than something expected to fire) and
+`movie_id` cascades off `movies` (ingest step 8, §3, deletes rows for
+titles removed from Plex, so a playlist silently loses those entries) and
 `playlist_item` cascades off `playlist` — deleting a playlist drops its rows
 for free.
 

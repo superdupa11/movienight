@@ -698,7 +698,7 @@ export class Room {
     const [only, ...rest] = candidates;
     if (only && rest.length === 0) {
       console.log(`[cast] single candidate — casting directly to ${only.name}`);
-      await castToCandidate(only, [ratingKey], (status) => this.handleCastStatus(only, status));
+      await castToCandidate(only, [ratingKey], (status) => this.handleCastStatus(only, ratingKey, status));
     } else if (candidates.length > 1) {
       console.log(`[cast] ${candidates.length} candidates — asking host to pick`);
       this.io.to(this.code).emit("plex:pickDevice", { devices: candidates });
@@ -735,7 +735,7 @@ export class Room {
       this.io.to(this.code).emit("plex:castStatus", { state: "ERROR", message: "That TV is no longer reachable." });
       return;
     }
-    await castToCandidate(device, [ratingKey], (status) => this.handleCastStatus(device, status));
+    await castToCandidate(device, [ratingKey], (status) => this.handleCastStatus(device, ratingKey, status));
   }
 
   /** Broadcasts cast progress and, on PLAYING, arms the sleep timer (§7.2) —
@@ -743,11 +743,11 @@ export class Room {
    * timer needs to send `KEY_POWER` later. A device cast to via the "already
    * active" path with no IP on file just doesn't get one; nothing to do
    * about that beyond what Manage Devices already tells the host. */
-  private handleCastStatus(device: CastCandidate, status: CastStatus) {
+  private handleCastStatus(device: CastCandidate, ratingKey: string, status: CastStatus) {
     this.io.to(this.code).emit("plex:castStatus", status);
     if (status.state !== "PLAYING" || !device.ipAddress) return;
     this.castingDeviceId = device.id;
-    armSleepTimer(this.db, { id: device.id, plexMachineIdentifier: device.plexMachineIdentifier, ipAddress: device.ipAddress }, (sleepStatus) => {
+    armSleepTimer(this.db, { id: device.id, plexMachineIdentifier: device.plexMachineIdentifier, ipAddress: device.ipAddress }, [ratingKey], (sleepStatus) => {
       this.io.to(this.code).emit("plex:sleepTimer", sleepStatus);
     });
   }

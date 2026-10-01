@@ -48,6 +48,7 @@ export function startCast(db: Database.Database, ratingKeys: string[], device: C
       armSleepTimer(
         db,
         { id: device.id, plexMachineIdentifier: device.plexMachineIdentifier, ipAddress: device.ipAddress },
+        ratingKeys,
         (sleepStatus) => {
           const job = jobs.get(castId);
           if (!job) return;

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
-import { getKnownPlexVersions, setArtStatus, upsertMovie } from "../db/movies.js";
+import { rm } from "node:fs/promises";
+import { artPaths, getKnownPlexVersions, pruneMissingMovies, setArtStatus, upsertMovie } from "../db/movies.js";
 import { setMoviePeople, upsertPerson } from "../db/people.js";
 import { getMovieDetail, getMovieSectionKeys, getSectionMovies, type PlexTagRef } from "./client.js";
 import { mapGenresToCategories } from "./categoryMap.js";
@@ -10,6 +11,7 @@ export type IngestSummary = {
   moviesSeen: number;
   detailFetches: number;
   artMisses: number;
+  moviesPruned: number;
   durationMs: number;
 };
 
@@ -42,9 +44,12 @@ export async function runNightlyIngest(db: Database.Database): Promise<IngestSum
   let detailFetches = 0;
   let artMisses = 0;
 
+  const seenIds = new Set<string>();
+
   for (const sectionKey of sectionKeys) {
     const items = await getSectionMovies(sectionKey);
     moviesSeen += items.length;
+    for (const item of items) seenIds.add(item.ratingKey);
 
     await mapPool(items, DETAIL_FETCH_CONCURRENCY, async (item) => {
       const changed = knownVersions.get(item.ratingKey) !== (item.updatedAt ?? 0);
@@ -90,7 +95,30 @@ export async function runNightlyIngest(db: Database.Database): Promise<IngestSum
     });
   }
 
-  return { sectionsScanned: sectionKeys.length, moviesSeen, detailFetches, artMisses, durationMs: Date.now() - start };
+  // Any section fetch failure throws above, so reaching here means seenIds is
+  // the complete library. Still refuse to prune on an empty listing — a Plex
+  // hiccup that returns zero items must not wipe the whole table.
+  let moviesPruned = 0;
+  if (seenIds.size > 0) {
+    const pruned = pruneMissingMovies(db, seenIds);
+    moviesPruned = pruned.length;
+    await Promise.all(pruned.map(removeArt));
+    if (moviesPruned > 0) console.log(`[ingest] pruned ${moviesPruned} movie(s) no longer in Plex`);
+  }
+
+  return {
+    sectionsScanned: sectionKeys.length,
+    moviesSeen,
+    detailFetches,
+    artMisses,
+    moviesPruned,
+    durationMs: Date.now() - start,
+  };
+}
+
+async function removeArt(movieId: string): Promise<void> {
+  const { posterPath, backdropPath } = artPaths(movieId);
+  await Promise.all([rm(posterPath, { force: true }), rm(backdropPath, { force: true })]);
 }
 
 function upsertPeopleForMovie(db: Database.Database, movieId: string, role: "DIRECTOR" | "ACTOR", tags: PlexTagRef[]) {

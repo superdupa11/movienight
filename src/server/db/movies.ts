@@ -125,6 +125,21 @@ export function getKnownPlexVersions(db: Database.Database): Map<string, number>
   return new Map(rows.map((r) => [r.id, r.plexUpdatedAt]));
 }
 
+/** PROTOCOL §3 step 8 — drops every row whose ratingKey Plex no longer lists
+ * (deleted, or replaced by a new file under a new ratingKey). movie_category,
+ * movie_person and playlist_item cascade. Returns the removed ids so the caller
+ * can clear their cached art. */
+export function pruneMissingMovies(db: Database.Database, seenIds: Set<string>): string[] {
+  const existing = db.prepare("SELECT id FROM movies").pluck().all() as string[];
+  const stale = existing.filter((id) => !seenIds.has(id));
+  if (stale.length === 0) return [];
+  const del = db.prepare("DELETE FROM movies WHERE id = ?");
+  db.transaction(() => {
+    for (const id of stale) del.run(id);
+  })();
+  return stale;
+}
+
 export function getArtSources(db: Database.Database, ids: string[]): Map<string, { thumb: string | null; art: string | null }> {
   if (ids.length === 0) return new Map();
   const placeholders = ids.map(() => "?").join(",");

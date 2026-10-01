@@ -62,19 +62,31 @@ export async function listPlayers(): Promise<PlexDevice[]> {
   }));
 }
 
-type SessionEntry = { Player?: { machineIdentifier?: string; state?: string } };
+type SessionEntry = {
+  sessionKey?: string;
+  ratingKey?: string;
+  viewOffset?: number;
+  Player?: { machineIdentifier?: string; state?: string };
+};
+
+export type DeviceSession = { key: string; state: string; viewOffset: number };
 
 /**
- * Whether PMS currently has a live playback session on `plexMachineIdentifier`
- * — playing, paused, or buffering all count, since any of those means someone
- * is still mid-movie. Only "no session at all" (finished, stopped, or the
- * client closed) counts as not active. Backs the sleep timer (§7.2): polling
- * this is a much more reliable "is the movie still going" signal than a
- * wall-clock timer against the runtime, since it's unaffected by pausing.
+ * Every playback session PMS currently reports on `plexMachineIdentifier`,
+ * with its state (playing/paused/buffering) and position. Backs the sleep
+ * timer (§7.2), which needs more than "is there a session": PMS can keep a
+ * stale "ghost" session listed after a title is replaced mid-play, so
+ * liveness is judged from whether `viewOffset` is actually moving.
  */
-export async function isSessionActive(plexMachineIdentifier: string): Promise<boolean> {
+export async function listDeviceSessions(plexMachineIdentifier: string): Promise<DeviceSession[]> {
   const data = await plexFetchJson<{ MediaContainer: { Metadata?: SessionEntry[] } }>(plexUrl("/status/sessions"));
-  return (data.MediaContainer.Metadata ?? []).some((m) => m.Player?.machineIdentifier === plexMachineIdentifier);
+  return (data.MediaContainer.Metadata ?? [])
+    .filter((m) => m.Player?.machineIdentifier === plexMachineIdentifier)
+    .map((m) => ({
+      key: String(m.sessionKey ?? m.ratingKey ?? ""),
+      state: m.Player?.state ?? "unknown",
+      viewOffset: m.viewOffset ?? 0,
+    }));
 }
 
 /**
