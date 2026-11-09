@@ -5,6 +5,10 @@ import { CAST_LABEL, SLEEP_LABEL, useCastJob } from "./useCastJob";
 
 type Props = { onClose: () => void };
 
+// Matches ExitControl's confirm window — long enough to read and tap, short
+// enough that an armed Delete doesn't linger on screen.
+const CONFIRM_REMOVE_TIMEOUT_MS = 4000;
+
 /**
  * Custom playlists (docs/PROTOCOL.md §7.4): list/create/rename/delete plus an
  * item editor, modeled on Devices.tsx's list shell and SearchCast.tsx's
@@ -15,6 +19,10 @@ export default function Playlists({ onClose }: Props) {
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string>();
+  const [confirmingRemoveId, setConfirmingRemoveId] = useState<string>();
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => () => clearTimeout(confirmTimerRef.current), []);
 
   async function loadPlaylists() {
     const res = await fetch("/api/playlists");
@@ -42,7 +50,21 @@ export default function Playlists({ onClose }: Props) {
     setEditingId(summary.id);
   }
 
+  // Deleting is permanent (playlist_item cascades), so Remove only arms a
+  // confirm — a stray tap on the row's right edge must not wipe a playlist.
+  function requestRemove(id: string) {
+    clearTimeout(confirmTimerRef.current);
+    setConfirmingRemoveId(id);
+    confirmTimerRef.current = setTimeout(() => setConfirmingRemoveId(undefined), CONFIRM_REMOVE_TIMEOUT_MS);
+  }
+
+  function cancelRemove() {
+    clearTimeout(confirmTimerRef.current);
+    setConfirmingRemoveId(undefined);
+  }
+
   async function removePlaylist(id: string) {
+    cancelRemove();
     await fetch(`/api/playlists/${id}`, { method: "DELETE" });
     await loadPlaylists();
   }
@@ -97,23 +119,51 @@ export default function Playlists({ onClose }: Props) {
 
         <div className="flex flex-col gap-2">
           {playlists.length === 0 && <p className="text-sm text-white/40">No playlists yet.</p>}
-          {playlists.map((p) => (
-            <div key={p.id} className="flex items-center justify-between rounded-xl bg-ink-800 px-4 py-3">
-              <button type="button" onClick={() => setEditingId(p.id)} className="min-w-0 flex-1 text-left">
-                <p className="truncate text-sm font-medium">{p.name}</p>
-                <p className="font-mono text-[10px] tracking-[.1em] text-white/40">
-                  {p.itemCount} {p.itemCount === 1 ? "title" : "titles"}
-                </p>
-              </button>
-              <button
-                type="button"
-                onClick={() => removePlaylist(p.id)}
-                className="ml-3 shrink-0 rounded-full bg-ink-700 px-4 py-1.5 text-[13px] font-medium text-white/70 transition active:scale-95"
-              >
-                Remove
-              </button>
-            </div>
-          ))}
+          {playlists.map((p) => {
+            const confirming = confirmingRemoveId === p.id;
+            return (
+              <div key={p.id} className="flex items-center justify-between rounded-xl bg-ink-800 px-4 py-3">
+                <button type="button" onClick={() => setEditingId(p.id)} className="min-w-0 flex-1 text-left">
+                  <p className="truncate text-sm font-medium">{p.name}</p>
+                  {confirming ? (
+                    <p className="font-mono text-[10px] tracking-[.1em] text-no">Delete this playlist?</p>
+                  ) : (
+                    <p className="font-mono text-[10px] tracking-[.1em] text-white/40">
+                      {p.itemCount} {p.itemCount === 1 ? "title" : "titles"}
+                    </p>
+                  )}
+                </button>
+                {confirming ? (
+                  // Cancel takes Remove's spot so an accidental double-tap
+                  // lands on Cancel, not Delete.
+                  <div className="ml-3 flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => removePlaylist(p.id)}
+                      className="rounded-full bg-no px-4 py-1.5 text-[13px] font-semibold text-white transition active:scale-95"
+                    >
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelRemove}
+                      className="rounded-full bg-ink-700 px-4 py-1.5 text-[13px] font-medium text-white/70 transition active:scale-95"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => requestRemove(p.id)}
+                    className="ml-3 shrink-0 rounded-full bg-ink-700 px-4 py-1.5 text-[13px] font-medium text-white/70 transition active:scale-95"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

@@ -855,6 +855,13 @@ titles removed from Plex, so a playlist silently loses those entries) and
 `playlist_item` cascades off `playlist` — deleting a playlist drops its rows
 for free.
 
+**Removing a playlist confirms first.** Deletion is permanent, with no undo
+and no server-side soft delete. So the list's "Remove" only arms an inline
+"Delete this playlist?" with Delete and Cancel, which reverts on its own after
+4s, matching the exit control's confirm (§6 "Exiting mid-session"). Cancel
+takes Remove's position so an accidental double-tap lands on Cancel. This
+was added after a single stray tap deleted a saved playlist outright.
+
 **Why REST, not new socket events.** §7.3's reasoning applies again, more
 strongly: Landing has no socket connection at all, and by the time this was
 built, room-independent casting already had a working, precedented shape
