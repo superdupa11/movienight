@@ -8,11 +8,12 @@ You are triaging Tududi's inbox. `tududi-capture` now files tasks directly into 
 
 | repo slug | Tududi project | project_id |
 |---|---|---|
-| manabase-central | Manabase Central | 8 |
-| manabase-lgs | Manabase LGS | 2 |
+| untappedmtg-central | Manabase Central | 8 |
+| untappedmtg-lgs | Manabase LGS | 2 |
 | manabase-upkeep | Manabase Upkeep | 1 |
 | movienight | binger | 9 |
 | episort | EpiSort | 10 |
+| mlb-simulator | Baseball Owner Sim | 12 |
 
 If a repo gets renamed or a new repo starts using `tududi-capture`, this table (and the copy of it in every repo's `tududi-triage.md`) needs a matching row — update all copies together.
 
